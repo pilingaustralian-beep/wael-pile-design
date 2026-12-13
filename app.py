@@ -476,6 +476,8 @@ with tab4:
                 bot = float(r["Bottom Depth"]) if pd.notna(r.get("Bottom Depth")) else 0
                 if bot <= top:
                     validation_errors.append(f"Layer '{r.get('Name', idx)}': Bottom depth must be > Top depth")
+                if top < 0 or bot < 0:
+                    validation_errors.append(f"Layer '{r.get('Name', idx)}': Top/Bottom Depth must be positive depths measured DOWNWARD from ground surface (0 at surface, increasing with depth) — do not enter elevations as negative numbers")
                 g = float(r["Gamma"]) if pd.notna(r.get("Gamma")) else 0
                 if g <= 0:
                     validation_warnings.append(f"Layer '{r.get('Name', idx)}': unit weight γ ≤ 0")
