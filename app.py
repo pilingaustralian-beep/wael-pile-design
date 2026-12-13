@@ -6,7 +6,7 @@ import plotly.graph_objects as go
 import plotly.express as px
 from inputs import Project, SoilLayer, PileGeometry, Reinforcement, Loads, DesignOptions, SoilType, PileHeadType, RockMethod
 from geotechnical_pro import calculate_layered_bearing
-from structural import concrete_stress_check, reinforcement_area, ultimate_axial_capacity, min_reinforcement_check, stirrup_spacing_check, generate_interaction_diagram, shear_check, crack_width_check, get_concrete_modulus
+from structural import concrete_stress_check, reinforcement_area, ultimate_axial_capacity, min_reinforcement_check, tension_reinforcement_check, stirrup_spacing_check, generate_interaction_diagram, shear_check, crack_width_check, get_concrete_modulus
 from reese_matlock import moment_and_distribution
 from lateral_numerical import solve_lateral_fdm
 from visuals import draw_longitudinal_section, draw_cross_section, draw_3d_pile_model
@@ -31,10 +31,10 @@ SOIL_DB = {
         "Very Stiff Clay": {"gamma": 20.5, "Cu": 200.0, "alpha": 0.35, "Es": 60000.0},
     },
     "Rock": {
-        "Highly Weathered Rock": {"gamma": 21.0, "quc": 2.0, "Nc": 8.0, "alpha_rock": 0.1, "RQD": 0.2},
-        "Weak Rock (Marl/Shale)": {"gamma": 23.0, "quc": 10.0, "Nc": 15.0, "alpha_rock": 0.25, "RQD": 0.45},
-        "Medium Hard Rock": {"gamma": 24.5, "quc": 25.0, "Nc": 30.0, "alpha_rock": 0.4, "RQD": 0.7},
-        "Hard Rock (Limestone)": {"gamma": 26.0, "quc": 60.0, "Nc": 50.0, "alpha_rock": 0.55, "RQD": 0.9},
+        "Highly Weathered Rock": {"gamma": 21.0, "quc": 2.0, "Nc": 8.0, "alpha_rock": 0.1, "RQD": 0.2, "Es": 100000.0},
+        "Weak Rock (Marl/Shale)": {"gamma": 23.0, "quc": 10.0, "Nc": 15.0, "alpha_rock": 0.25, "RQD": 0.45, "Es": 200000.0},
+        "Medium Hard Rock": {"gamma": 24.5, "quc": 25.0, "Nc": 30.0, "alpha_rock": 0.4, "RQD": 0.7, "Es": 600000.0},
+        "Hard Rock (Limestone)": {"gamma": 26.0, "quc": 60.0, "Nc": 50.0, "alpha_rock": 0.55, "RQD": 0.9, "Es": 1500000.0},
     }
 }
 
@@ -117,6 +117,7 @@ initial_values = {
     "ground_lvl": 0.0,
     "gwt": -3.0,
     "p_vertical": 1000.0,
+    "p_tension": 0.0,   # service uplift load kN (v2.5)
     "p_horizontal": 0.0,
     "allowable_deflection": 25.0,
     "fcu": 40.0,
@@ -133,6 +134,8 @@ initial_values = {
     "socket_mode": True,
     "fos_geotech": 2.5,
     "nh": 5.0,   # Subgrade modulus (MN/m³)
+    "rho_min_ui": 0.4,    # min reinforcement ratio % (v2.5, BS 8110 / Abu Dhabi 0.8%)
+    "quc_unit": "MPa",    # units of rock UCS input (v2.5); library values are MPa
     "rock_method_ui": "Rosenberg & Journeaux"
 }
 
@@ -152,6 +155,10 @@ def sync_data(data):
         st.session_state.socket_mode = data["settings"].get("socket_mode", False)
         st.session_state.fos_geotech = data["settings"].get("fos_geotech", 2.5)
         st.session_state.nh = data["settings"].get("nh", 5.0)
+        st.session_state.rho_min_ui = float(data["settings"].get("rho_min", 0.4))
+        q_unit = data["settings"].get("quc_unit", "MPa")
+        if q_unit in ("MPa", "kPa", "kg/cm²"):
+            st.session_state.quc_unit = q_unit
     if "geometry" in data:
         st.session_state.dia = float(data["geometry"].get("dia", initial_values["dia"]))
         st.session_state.length = float(data["geometry"].get("length", initial_values["length"]))
@@ -160,6 +167,7 @@ def sync_data(data):
         st.session_state.gwt = float(data["geometry"].get("gwt", initial_values["gwt"]))
     if "loads" in data:
         st.session_state.p_vertical = float(data["loads"].get("p_vertical", initial_values["p_vertical"]))
+        st.session_state.p_tension = float(data["loads"].get("p_tension", 0.0))
         st.session_state.p_horizontal = float(data["loads"].get("p_horizontal", initial_values["p_horizontal"]))
         st.session_state.allowable_deflection = float(data["loads"].get("allowable_deflection", initial_values["allowable_deflection"]))
         st.session_state.fcu = float(data["loads"].get("fcu", initial_values["fcu"]))
@@ -192,9 +200,9 @@ def get_download_data():
     data = {
         "project": {"name": st.session_state.proj_name, "job_no": st.session_state.job_no, "owner": st.session_state.owner, "consultant": st.session_state.consultant, "contractor": st.session_state.contractor},
         "geometry": {"dia": st.session_state.dia, "length": st.session_state.length, "cut_off": st.session_state.cut_off, "ground_lvl": st.session_state.ground_lvl, "gwt": st.session_state.gwt},
-        "loads": {"p_vertical": st.session_state.p_vertical, "p_horizontal": st.session_state.p_horizontal, "allowable_deflection": st.session_state.allowable_deflection, "fcu": st.session_state.fcu, "fy": st.session_state.fy},
+        "loads": {"p_vertical": st.session_state.p_vertical, "p_tension": st.session_state.p_tension, "p_horizontal": st.session_state.p_horizontal, "allowable_deflection": st.session_state.allowable_deflection, "fcu": st.session_state.fcu, "fy": st.session_state.fy},
         "reinf": {"bar_dia": st.session_state.bar_dia, "bar_num": st.session_state.bar_num, "stirrup_dia": st.session_state.stirrup_dia, "stirrup_sp": st.session_state.stirrup_sp},
-        "settings": {"socket_mode": st.session_state.socket_mode, "fos_geotech": st.session_state.fos_geotech, "nh": st.session_state.nh},
+        "settings": {"socket_mode": st.session_state.socket_mode, "fos_geotech": st.session_state.fos_geotech, "nh": st.session_state.nh, "rho_min": st.session_state.rho_min_ui, "quc_unit": st.session_state.quc_unit},
         "layers": st.session_state.layers_df.to_dict(orient="records")
     }
     return json.dumps(data, indent=4)
@@ -213,6 +221,8 @@ st.sidebar.subheader("⚙️ Global Design Options")
 st.sidebar.checkbox("Socket Analysis Mode", key="socket_mode", help="Ignore skin friction for all layers above the first rock layer. Use for rock-socketed piles.")
 st.sidebar.number_input("Geotech Factor of Safety (FoS)", 1.5, 5.0, key="fos_geotech", help="Typical 2.0–3.0 for bored piles (compression).")
 st.sidebar.number_input("Subgrade Modulus nh (MN/m³)", 0.5, 50.0, key="nh", help="Lateral analysis for sand. Typical: 2–5 loose, 5–15 medium, 15–40 dense.")
+st.sidebar.number_input("Min Reinforcement Ratio (%)", 0.4, 1.5, key="rho_min_ui", help="BS 8110 absolute minimum = 0.4%. Abu Dhabi practice for Ø600 piles with fy = 460 MPa commonly requires 0.8% (BS 8110 Chart 14).")
+st.sidebar.selectbox("Rock UCS Input Units", ["MPa", "kPa", "kg/cm²"], key="quc_unit", help="Units of the value typed in the 'Phi/Cu/quc' column for rock layers. The built-in soil library uses MPa. Internally converted to kg/cm² (1 MPa = 10.197 kg/cm²).")
 st.sidebar.selectbox(
     "Rock Socket Method",
     ["Rosenberg & Journeaux", "Williams & Pells", "Simple Adhesion (α)"],
@@ -242,8 +252,8 @@ st.sidebar.markdown(
     <div class="dev-signature" style="text-align: center; padding: 10px; border-top: 1px solid #eee; margin-top: 20px;">
         <p style="margin: 0; color: #666; font-size: 0.8em;">Developed by:</p>
             <p style="margin: 0; color: #1e3a8a; font-weight: bold; font-size: 1.1em;">Eng. Wael Radwan</p>
-            <p style="margin: 0; color: #d32f2f; font-weight: bold; font-size: 0.9em;">VERSION 2.4</p>
-            <p style="margin: 0; color: #999; font-size: 0.75em;">Rock Methods + Validation + Tooltips</p>
+            <p style="margin: 0; color: #d32f2f; font-weight: bold; font-size: 0.9em;">VERSION 2.5</p>
+            <p style="margin: 0; color: #999; font-size: 0.75em;">Uplift Loads + Rock UCS Units + Tension Report</p>
     </div>
     """,
     unsafe_allow_html=True
@@ -264,6 +274,7 @@ with tab1:
     with col2:
         st.subheader("Loads & Materials")
         st.number_input("Working Vertical Load (kN)", 0.0, 50000.0, key="p_vertical", help="Service (working) axial load used for FoS and settlement.")
+        st.number_input("Working Tension / Uplift Load (kN)", 0.0, 20000.0, key="p_tension", help="Service uplift load (e.g. 294 kN ≈ 30 t). Drives the tension FoS and uplift reinforcement checks. Leave 0 if the pile carries no uplift.")
         st.number_input("Horizontal Load (kN) [0 for auto 3%]", 0.0, 5000.0, key="p_horizontal", help="If 0, program uses 3% of vertical load for lateral analysis.")
         st.number_input("Allowable Lateral Deflection (mm)", 1.0, 100.0, key="allowable_deflection", help="Serviceability limit for pile head deflection.")
         st.number_input("Concrete Grade fcu (N/mm²)", 20.0, 100.0, key="fcu", help="Characteristic cube strength (e.g. 40 MPa).")
@@ -403,6 +414,7 @@ with tab4:
     ground_lvl = st.session_state.ground_lvl
     gwt = st.session_state.gwt
     p_vertical = st.session_state.p_vertical
+    p_tension = st.session_state.p_tension
     p_horizontal = st.session_state.p_horizontal
     allowable_deflection = st.session_state.allowable_deflection
     fcu = st.session_state.fcu
@@ -431,6 +443,8 @@ with tab4:
         validation_errors.append("Vertical load cannot be negative")
     elif p_vertical == 0:
         validation_warnings.append("Vertical load is zero — capacities will show FoS as N/A")
+    if p_tension < 0:
+        validation_errors.append("Tension (uplift) load cannot be negative")
     if p_horizontal < 0:
         validation_errors.append("Horizontal load cannot be negative")
     if fcu <= 0:
@@ -471,7 +485,7 @@ with tab4:
         st.stop()
     
     pile = PileGeometry(diameter=dia, pile_length=length, cut_off_level=cut_off, ground_level=ground_lvl, gwt_level=gwt)
-    loads = Loads(working_vertical=p_vertical, horizontal=p_horizontal)
+    loads = Loads(working_vertical=p_vertical, working_tension=p_tension, horizontal=p_horizontal)
     options = DesignOptions(
         fcu=fcu, 
         fy=fy, 
@@ -512,6 +526,21 @@ with tab4:
             except:
                 RQD_final = 0.5
         
+        # v2.5: convert rock UCS from user units to the internal kg/cm² storage.
+        # Library values are MPa (e.g. Medium Hard Rock = 25). When the field is
+        # empty the dataclass default (10 kg/cm² ≈ 1 MPa) is used as-is.
+        quc_raw = float(row["Phi/Cu/quc"]) if stype == SoilType.ROCK and pd.notna(row.get("Phi/Cu/quc")) else 10.0
+        quc_unit_v = st.session_state.get("quc_unit", "MPa")
+        if stype == SoilType.ROCK and pd.notna(row.get("Phi/Cu/quc")):
+            if quc_unit_v == "kPa":
+                quc_val = quc_raw / 98.0665
+            elif quc_unit_v == "kg/cm²":
+                quc_val = quc_raw
+            else:
+                quc_val = quc_raw * 10.1972
+        else:
+            quc_val = 10.0
+        
         if stype == SoilType.SAND:
             phi_val = float(row["Phi/Cu/quc"]) if pd.notna(row.get("Phi/Cu/quc")) else 30.0
             Ks_val = max(0.3, min(1.0, 1.0 - math.sin(math.radians(phi_val))))
@@ -535,7 +564,7 @@ with tab4:
             gamma=float(row["Gamma"]) if pd.notna(row.get("Gamma")) else 18.0, 
             phi=float(row["Phi/Cu/quc"]) if stype == SoilType.SAND and pd.notna(row.get("Phi/Cu/quc")) else 30.0,
             Cu=float(row["Phi/Cu/quc"]) if stype == SoilType.CLAY and pd.notna(row.get("Phi/Cu/quc")) else 50.0,
-            quc=float(row["Phi/Cu/quc"]) if stype == SoilType.ROCK and pd.notna(row.get("Phi/Cu/quc")) else 10.0,
+            quc=quc_val,
             Es=float(row["Es"]) if pd.notna(row.get("Es")) else 25000.0,
             rock_reduction_factor=float(row["alpha_rock"]) if pd.notna(row.get("alpha_rock")) else 0.4,
             RQD=RQD_final,
@@ -579,7 +608,7 @@ with tab4:
                 label_stiff = "Stiffness Factor (T)"
                 T_val = (EI / (options.nh if options.nh > 0 else 1.0))**0.2
 
-        rho_prov, rho_req, rho_ok = min_reinforcement_check(Ac, Asc, dia, p_vertical, Mmax, fcu, fy)
+        rho_prov, rho_req, rho_ok = min_reinforcement_check(Ac, Asc, dia, p_vertical, Mmax, fcu, fy, rho_min_code=st.session_state.get("rho_min_ui", 0.4))
 
         m1, m2, m3, m4 = st.columns(4)
         m1.metric("Geotech FoS", f"{geo_res.get('FoS', 0):.2f}", delta="Safe" if geo_res.get('FoS', 0) >= st.session_state.fos_geotech else "Unsafe")
@@ -587,7 +616,15 @@ with tab4:
         m3.metric("Safe Tens (kN)", f"{geo_res.get('Qall_tens', 0):.0f}")
         m4.metric("Settlement (mm)", f"{geo_res.get('Settlement', 0):.1f}")
 
-        st.info(f"ℹ️ **Engineering Note:** Includes GWT effects, Critical Depth (z_c = {15*dia/1000:.1f}m), **P-Δ effect** in numerical method, and user-defined nh = {st.session_state.nh} MN/m³.")
+        if p_tension > 0:
+            req_t_fos = options.fos_geotech * 1.5
+            as_uplift_m = tension_reinforcement_check(p_tension, fy, fos_tension=2.0)
+            t1, t2, t3 = st.columns(3)
+            t1.metric("Tension FoS (actual)", f"{geo_res.get('FoS_tension', 0):.2f}", delta="Safe" if geo_res.get('FoS_tension', 0) >= req_t_fos else "Unsafe")
+            t2.metric("Required Tension FoS", f"{req_t_fos:.2f}")
+            t3.metric("Uplift As_req", f"{as_uplift_m:.0f} mm²", delta="OK" if Asc >= as_uplift_m else "ADD STEEL")
+
+        st.info(f"ℹ️ **Engineering Note:** Includes GWT effects, Critical Depth (z_c = {15*dia/1000:.1f}m), **P-Δ effect** in numerical method, user-defined nh = {st.session_state.nh} MN/m³, and uplift (tension) checks when a tension load is entered.")
 
         st.write("---")
         st.subheader("Visual Analysis")
@@ -655,6 +692,7 @@ with tab5:
                 <tr><th>Steel fy</th><td>{fy} MPa</td></tr>
                 <tr><th>Factor of Safety</th><td>{options.fos_geotech}</td></tr>
                 <tr><th>nh (Subgrade)</th><td>{options.nh} MN/m³</td></tr>
+                <tr><th>Working Tension</th><td>{p_tension:.1f} kN</td></tr>
             </table>
             """
             st.markdown(param_html, unsafe_allow_html=True)
@@ -701,6 +739,12 @@ with tab5:
             st.markdown("**D. Tension/Uplift Capacity:**")
             st.write(f"- Ultimate Tension (Qu_t) = ΣQs = **{geo_res.get('Qu_tens', 0):.2f} kN**")
             st.write(f"- Safe Tension (Qall_t) = Qu_t / (FoS_geo * 1.5) = **{geo_res.get('Qall_tens', 0):.2f} kN**")
+            if p_tension > 0:
+                fos_t_act = geo_res.get('FoS_tension', 0)
+                req_t_fos = options.fos_geotech * 1.5
+                as_uplift = tension_reinforcement_check(p_tension, fy, fos_tension=2.0)
+                st.write(f"- Applied uplift load T = **{p_tension:.1f} kN** → Actual FoS = Qu_t / T = **{fos_t_act:.2f}** (required ≥ {req_t_fos:.2f}) → {'✅ PASS' if fos_t_act >= req_t_fos else '❌ FAIL'}")
+                st.write(f"- Uplift steel: As_req = T × 2.0 / (0.85·fy) = **{as_uplift:.0f} mm²** vs provided **{Asc:.0f} mm²** ({bar_num}T{bar_dia}) → {'✅ PASS' if Asc >= as_uplift else '❌ FAIL — add bars or increase bar diameter'}")
             
             st.markdown("---")
             st.markdown("**E. Settlement Analysis (Serviceability) - Improved v2.3:**")
@@ -772,7 +816,7 @@ with tab5:
             st.write(f"- N_ult = (0.4*fcu*Ac + 0.75*fy*Asc) / 1000 = **{N_ult:.1f} kN**")
             
             st.markdown("**C. Reinforcement Requirement Analysis:**")
-            st.write(f"- Absolute Code Minimum Ratio (ρ_min) = **0.40%**")
+            st.write(f"- Minimum Reinforcement Ratio (user setting) = **{st.session_state.get('rho_min_ui', 0.4):.2f}%**")
             
             as_m_req = (abs(Mmax) * 10**6) / (0.87 * fy * 0.7 * dia) if dia > 0 else 0
             as_n_req = ((p_vertical * 1000) - (0.4 * fcu * Ac)) / (0.75 * fy) if fy > 0 else 0
@@ -780,7 +824,7 @@ with tab5:
             st.latex(r"As_{moment} = \frac{M_{max}}{0.87 \cdot f_y \cdot 0.7 \cdot h} = " + f"{max(as_m_req, 0):.0f} " + r"mm^2")
             st.latex(r"As_{axial} = \frac{N - 0.4 \cdot f_{cu} \cdot A_c}{0.75 \cdot f_y} = " + f"{max(as_n_req, 0):.0f} " + r"mm^2")
             
-            st.write(f"- Total Required Area (As_req) = max(0.004*Ac, As_m + As_n) = **{max(Ac * 0.004, as_m_req + as_n_req):.0f} mm²**")
+            st.write(f"- Total Required Area (As_req) = max(ρ_min·Ac, As_m + As_n) = **{max(Ac * st.session_state.get('rho_min_ui', 0.4)/100.0, as_m_req + as_n_req):.0f} mm²**")
             st.write(f"- Required Ratio (ρ_req) = **{rho_req:.2f}%** | Provided Ratio (ρ_prov) = **{rho_prov:.2f}%**")
             
             st.markdown("**D. Shear & Cracking:**")
@@ -811,6 +855,12 @@ with tab5:
             {"Check": "Max Displacement", "Req": f"< {allowable_deflection} mm", "Act": f"{max(y_graph):.2f} mm", "Status": "✅ PASS" if max(y_graph) <= allowable_deflection else "❌ FAIL"},
             {"Check": "Bar Spacing (Crack)", "Req": f"< {sp_lim:.0f} mm", "Act": f"{clr_sp:.1f} mm", "Status": "✅ PASS" if sp_ok else "❌ FAIL"}
         ]
+        if p_tension > 0:
+            fos_t_act = geo_res.get('FoS_tension', 0)
+            req_t_fos = options.fos_geotech * 1.5
+            as_uplift = tension_reinforcement_check(p_tension, fy, fos_tension=2.0)
+            summary_final.append({"Check": "Tension FoS", "Req": f">= {req_t_fos:.2f}", "Act": f"{fos_t_act:.2f}", "Status": "✅ PASS" if fos_t_act >= req_t_fos else "❌ FAIL"})
+            summary_final.append({"Check": "Uplift Steel", "Req": f">= {as_uplift:.0f} mm²", "Act": f"{Asc:.0f} mm²", "Status": "✅ PASS" if Asc >= as_uplift else "❌ FAIL"})
         st.table(pd.DataFrame(summary_final))
 
     st.markdown("""
@@ -828,4 +878,4 @@ with tab5:
     """, unsafe_allow_html=True)
 
 st.sidebar.markdown("---")
-st.sidebar.caption("v2.4 - Rock Methods + Validation + Tooltips")
+st.sidebar.caption("v2.5 - Uplift loads + Rock UCS units + Tension report")
