@@ -1,7 +1,6 @@
-# inputs.py
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import List
+from typing import List, Optional
 
 class SoilType(Enum):
     SAND = "رمل"
@@ -93,3 +92,7 @@ class DesignOptions:
     rho_min: float = 0.4             # min reinforcement ratio % (v2.5, BS 8110 Chart 14 guidance)
     out_of_position: float = 0.075   # m
     assumed_horizontal_pct: float = 0.03
+    # v2.6: optional SEPARATE toe UCS used only for end bearing Qb, stored
+    # internally in kg/cm2 like SoilLayer.quc (None = use the toe layer's UCS).
+    # Excel methodology: shaft UCS 1500 kPa vs toe UCS 1590 kPa.
+    quc_toe_override: Optional[float] = None

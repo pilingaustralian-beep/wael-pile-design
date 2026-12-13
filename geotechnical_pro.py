@@ -163,10 +163,18 @@ def calculate_layered_bearing(layers: list[SoilLayer], pile: PileGeometry, loads
                     ncr = 3.0
                 else:
                     ncr = 1.0
-                quc_kpa = layer.quc * 98.0665
-                Qb = ncr * quc_kpa * Ab
+                quc_toe_kpa = layer.quc * 98.0665
+                quc_toe_src = f"{layer.name} layer UCS"
+                # v2.6: optional SEPARATE toe UCS for end bearing (e.g. Excel sheets
+                # adopt a toe UCS different from the shaft UCS: 1500 kPa shaft vs
+                # 1590 kPa toe). Falls back to the layer UCS when not set.
+                toe_override = getattr(options, "quc_toe_override", None)
+                if toe_override is not None and float(toe_override) > 0:
+                    quc_toe_kpa = float(toe_override) * 98.0665
+                    quc_toe_src = "toe UCS override"
+                Qb = ncr * quc_toe_kpa * Ab
                 method_name = getattr(layer, "rock_method", RockMethod.ROSENBERG_JOURNEAUX).value
-                toe_note = f"Qb = Ncr({ncr}) [RQD {layer.RQD:.2f}, {method_name}] * quc({quc_kpa:.1f}) * Ab({Ab:.3f})"
+                toe_note = f"Qb = Ncr({ncr}) [RQD {layer.RQD:.2f}, {method_name}] * quc_toe({quc_toe_kpa:.1f} kPa, {quc_toe_src}) * Ab({Ab:.3f})"
             # v2.5: remember the modulus of the layer containing the toe (for s2)
             toe_Es = getattr(layer, 'Es', None)
 
