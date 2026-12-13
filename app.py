@@ -147,14 +147,109 @@ for key, val in initial_values.items():
 # --- 2. Helper Functions ---
 KN_PER_TON = 9.80665  # exact kN per tonne-force (the Excel sheet divides by 10, ~2% difference)
 
-def fmt_force(kn: float, decimals: int = 1) -> str:
-    """v2.6: format a force (given in kN) according to the display-units selector."""
-    mode = st.session_state.get("force_unit", "طن (t)")
+def fmt_force(kn: float, decimals: int = 1, mode=None) -> str:
+    """v2.6/v2.7: format a force (given in kN) according to the display-units selector.
+    An explicit `mode` overrides the session selector (used by the length study)."""
+    if mode is None:
+        mode = st.session_state.get("force_unit", "طن (t)")
     if mode == "kN":
         return f"{kn:,.{decimals}f} kN"
     if mode == "الاثنان (t + kN)":
         return f"{kn / KN_PER_TON:,.{decimals}f} t ({kn:,.0f} kN)"
     return f"{kn / KN_PER_TON:,.{decimals}f} t"
+
+def length_study_table(layers, pile, loads, options, max_extra: float = 3.0, step: float = 0.5):
+    """v2.7: parametric pile-length study — FoS vs pile length, all other inputs fixed.
+
+    Sweeps the pile length around the current design value (+/- max_extra m in
+    `step` increments; floor = first rock layer top + 0.5 m when a rock layer
+    exists, so the scanned socket is never shorter than 0.5 m). Recomputes the
+    geotechnical capacity for every length and returns (DataFrame, note).
+    The note reports the interpolated minimum length achieving the required
+    FoS (linear interpolation between the two bracketing sweep rows).
+    """
+    try:
+        mode = st.session_state.get("force_unit", "طن (t)")
+    except Exception:
+        mode = "طن (t)"
+
+    if loads.working_vertical <= 0:
+        return None, "Enter a working vertical load > 0 to run the length optimization study."
+
+    pile_top = abs(pile.cut_off_level - pile.ground_level)
+    rock_top = None
+    for layer in layers:
+        if layer.soil_type == SoilType.ROCK and layer.depth_bottom > pile_top + 1e-9:
+            rock_top = max(layer.depth_top, pile_top)
+            break
+
+    L_now = float(pile.pile_length)
+    L_lo = max(L_now - max_extra, 1.0)
+    if rock_top is not None:
+        L_lo = max(L_lo, rock_top + 0.5)
+    L_hi = L_now + max_extra
+
+    lengths = []
+    n = 0
+    while True:
+        L = round(L_lo + n * step, 2)
+        if L > L_hi + 1e-9:
+            break
+        lengths.append(L)
+        n += 1
+    if all(abs(L - L_now) > 1e-9 for L in lengths):
+        lengths.append(round(L_now, 2))
+        lengths.sort()
+
+    rows = []
+    prev = None
+    min_pass = None
+    fos_now = None
+    for L in lengths:
+        p = PileGeometry(diameter=pile.diameter, pile_length=L,
+                         cut_off_level=pile.cut_off_level,
+                         ground_level=pile.ground_level, gwt_level=pile.gwt_level)
+        r = calculate_layered_bearing(layers, p, loads, options)
+        fos = float(r["FoS"])
+        ok = fos >= options.fos_geotech
+        is_current = abs(L - L_now) < 1e-9
+        if is_current:
+            fos_now = fos
+        if ok and min_pass is None:
+            if prev is not None and prev[1] < options.fos_geotech < fos:
+                min_pass = prev[0] + (options.fos_geotech - prev[1]) * (L - prev[0]) / (fos - prev[1])
+            else:
+                min_pass = L
+        row = {
+            "Pile length (m)": f"{L:.2f}" + ("  <- current" if is_current else ""),
+            "Socket (m)": f"{max(L - rock_top, 0.0):.2f}" if rock_top is not None else "-",
+            "Qs": fmt_force(r["Qs"], 0, mode),
+            "Qb": fmt_force(r["Qb"], 0, mode),
+            "Qu": fmt_force(r["Qu"], 0, mode),
+            "FoS": f"{fos:.3f}",
+            f"Status (req >= {options.fos_geotech:.2f})": "✅ PASS" if ok else "❌ FAIL",
+        }
+        if getattr(loads, "working_tension", 0.0) > 0:
+            row["Tension FoS"] = f"{float(r['FoS_tension']):.2f}"
+        rows.append(row)
+        prev = (L, fos)
+
+    socket_min = f" (socket ~{min_pass - rock_top:.2f} m)" if (min_pass is not None and rock_top is not None) else ""
+    if min_pass is None:
+        note = (f"No length in the scanned range {L_lo:.1f}-{L_hi:.1f} m achieves the required FoS >= "
+                f"{options.fos_geotech:.2f}. Deepen the socket, verify the ground data, or justify a lower "
+                f"required FoS (BS 8004:1986 works with 2.0-3.0; 2.0 is acceptable with load tests or "
+                f"well-known ground, as the Excel methodology did).")
+    elif min_pass <= L_lo + 1e-9:
+        note = (f"All scanned lengths ({L_lo:.1f}-{L_hi:.1f} m) achieve FoS >= {options.fos_geotech:.2f}; "
+                f"minimum within the scanned range <= {min_pass:.2f} m{socket_min}.")
+    else:
+        cur = ""
+        if fos_now is not None:
+            cur = (f" Current design {L_now:.2f} m gives FoS = {fos_now:.3f} "
+                   f"({'PASS' if fos_now >= options.fos_geotech else 'FAIL'}).")
+        note = (f"Minimum pile length for FoS >= {options.fos_geotech:.2f} ≈ {min_pass:.2f} m{socket_min}.{cur}")
+    return pd.DataFrame(rows), note
 
 def sync_data(data):
     if "project" in data:
@@ -275,8 +370,8 @@ st.sidebar.markdown(
     <div class="dev-signature" style="text-align: center; padding: 10px; border-top: 1px solid #eee; margin-top: 20px;">
         <p style="margin: 0; color: #666; font-size: 0.8em;">Developed by:</p>
             <p style="margin: 0; color: #1e3a8a; font-weight: bold; font-size: 1.1em;">Eng. Wael Radwan</p>
-            <p style="margin: 0; color: #d32f2f; font-weight: bold; font-size: 0.9em;">VERSION 2.6.1</p>
-            <p style="margin: 0; color: #999; font-size: 0.75em;">Toe UCS + ton/kN units + deployment hardening</p>
+            <p style="margin: 0; color: #d32f2f; font-weight: bold; font-size: 0.9em;">VERSION 2.7</p>
+            <p style="margin: 0; color: #999; font-size: 0.75em;">Toe UCS + ton/kN units + length optimization study</p>
     </div>
     """,
     unsafe_allow_html=True
@@ -683,6 +778,15 @@ with tab4:
             t2.metric("Required Tension FoS", f"{req_t_fos:.2f}")
             t3.metric("Uplift As_req", f"{as_uplift_m:.0f} mm²", delta="OK" if Asc >= as_uplift_m else "ADD STEEL")
 
+        # v2.7: parametric length study — FoS vs pile length (everything else fixed)
+        with st.expander("📏 Length Optimization Study (FoS vs pile length)", expanded=False):
+            df_study, study_note = length_study_table(layers, pile, loads, options)
+            if df_study is not None:
+                st.dataframe(df_study, use_container_width=True, key="length_study_df")
+                st.caption(study_note)
+            else:
+                st.info(study_note)
+
         st.info(f"ℹ️ **Engineering Note:** Includes GWT effects, Critical Depth (z_c = {15*dia/1000:.1f}m), **P-Δ effect** in numerical method, user-defined nh = {st.session_state.nh} MN/m³, and uplift (tension) checks when a tension load is entered.")
 
         st.write("---")
@@ -796,6 +900,15 @@ with tab5:
             st.markdown(f"Qu = Qs + Qb = {geo_res.get('Qs', 0):.2f} + {geo_res.get('Qb', 0):.2f} = **{fmt_force(geo_res.get('Qu', 0), 2)}**")
             st.markdown(f"Qall = Qu / FoS_req = {geo_res.get('Qu', 0):.2f} / {options.fos_geotech} = **{fmt_force(geo_res.get('Qall', 0), 2)}**")
             st.markdown(f"FoS (actual) = Qu / Working Load = {geo_res.get('Qu', 0):.1f} / {p_vertical:.1f} = **{geo_res.get('FoS', 0):.3f}** → required ≥ {options.fos_geotech} → {'✅ PASS' if geo_res.get('FoS', 0) >= options.fos_geotech else '❌ FAIL'}")
+
+            # v2.7: length optimization study (printable, part of the report)
+            st.markdown("**C2. Length Optimization Study (FoS vs pile length):**")
+            df_study_rep, study_note_rep = length_study_table(layers, pile, loads, options)
+            if df_study_rep is not None:
+                st.table(df_study_rep)
+                st.markdown(f"- {study_note_rep}")
+            else:
+                st.write(study_note_rep)
 
             st.markdown("---")
             st.markdown("**D. Tension/Uplift Capacity:**")
@@ -940,4 +1053,4 @@ with tab5:
     """, unsafe_allow_html=True)
 
 st.sidebar.markdown("---")
-st.sidebar.caption("v2.6.1 - hardened DesignOptions build (stale-module TypeError fix) + Report-tab guard")
+st.sidebar.caption("v2.7 - Length optimization study (FoS vs pile length) | incl. v2.6.1 hardening")
