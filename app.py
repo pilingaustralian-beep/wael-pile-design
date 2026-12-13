@@ -159,6 +159,10 @@ def sync_data(data):
         q_unit = data["settings"].get("quc_unit", "MPa")
         if q_unit in ("MPa", "kPa", "kg/cm²"):
             st.session_state.quc_unit = q_unit
+        # v2.5.1: persist the rock socket method with the project too
+        rm_ui = data["settings"].get("rock_method_ui", "Rosenberg & Journeaux")
+        if rm_ui in ("Rosenberg & Journeaux", "Williams & Pells", "Simple Adhesion (α)"):
+            st.session_state.rock_method_ui = rm_ui
     if "geometry" in data:
         st.session_state.dia = float(data["geometry"].get("dia", initial_values["dia"]))
         st.session_state.length = float(data["geometry"].get("length", initial_values["length"]))
@@ -202,7 +206,7 @@ def get_download_data():
         "geometry": {"dia": st.session_state.dia, "length": st.session_state.length, "cut_off": st.session_state.cut_off, "ground_lvl": st.session_state.ground_lvl, "gwt": st.session_state.gwt},
         "loads": {"p_vertical": st.session_state.p_vertical, "p_tension": st.session_state.p_tension, "p_horizontal": st.session_state.p_horizontal, "allowable_deflection": st.session_state.allowable_deflection, "fcu": st.session_state.fcu, "fy": st.session_state.fy},
         "reinf": {"bar_dia": st.session_state.bar_dia, "bar_num": st.session_state.bar_num, "stirrup_dia": st.session_state.stirrup_dia, "stirrup_sp": st.session_state.stirrup_sp},
-        "settings": {"socket_mode": st.session_state.socket_mode, "fos_geotech": st.session_state.fos_geotech, "nh": st.session_state.nh, "rho_min": st.session_state.rho_min_ui, "quc_unit": st.session_state.quc_unit},
+        "settings": {"socket_mode": st.session_state.socket_mode, "fos_geotech": st.session_state.fos_geotech, "nh": st.session_state.nh, "rho_min": st.session_state.rho_min_ui, "quc_unit": st.session_state.quc_unit, "rock_method_ui": st.session_state.get("rock_method_ui", "Rosenberg & Journeaux")},
         "layers": st.session_state.layers_df.to_dict(orient="records")
     }
     return json.dumps(data, indent=4)
@@ -252,8 +256,8 @@ st.sidebar.markdown(
     <div class="dev-signature" style="text-align: center; padding: 10px; border-top: 1px solid #eee; margin-top: 20px;">
         <p style="margin: 0; color: #666; font-size: 0.8em;">Developed by:</p>
             <p style="margin: 0; color: #1e3a8a; font-weight: bold; font-size: 1.1em;">Eng. Wael Radwan</p>
-            <p style="margin: 0; color: #d32f2f; font-weight: bold; font-size: 0.9em;">VERSION 2.5</p>
-            <p style="margin: 0; color: #999; font-size: 0.75em;">Uplift Loads + Rock UCS Units + Tension Report</p>
+            <p style="margin: 0; color: #d32f2f; font-weight: bold; font-size: 0.9em;">VERSION 2.5.1</p>
+            <p style="margin: 0; color: #999; font-size: 0.75em;">Crash fix + Rock method saved in project</p>
     </div>
     """,
     unsafe_allow_html=True
@@ -878,4 +882,4 @@ with tab5:
     """, unsafe_allow_html=True)
 
 st.sidebar.markdown("---")
-st.sidebar.caption("v2.5 - Uplift loads + Rock UCS units + Tension report")
+st.sidebar.caption("v2.5.1 - UnboundLocalError fix + rock method in project file")
