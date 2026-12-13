@@ -30,10 +30,12 @@ def ultimate_axial_capacity(Ac_mm2, Asc_mm2, fcu, fy):
     return N_newton / 1000.0  # kN
 
 
-def min_reinforcement_check(Ac_mm2, Asc_mm2, pile_dia_mm, axial_load_kN, moment_kNm, fcu, fy):
+def min_reinforcement_check(Ac_mm2, Asc_mm2, pile_dia_mm, axial_load_kN, moment_kNm, fcu, fy, rho_min_code=0.4):
+    """v2.5: rho_min_code is now user-configurable (BS 8110 Chart 14 guidance;
+    Abu Dhabi practice commonly 0.8% for Ø600 & fy=460)."""
     rho_prov = (Asc_mm2 / Ac_mm2) * 100
     h = pile_dia_mm
-    rho_code_min = 0.4
+    rho_code_min = rho_min_code
         
     d_cage = 0.7 * h
     as_m = (abs(moment_kNm) * 10**6) / (0.87 * fy * d_cage) if fy > 0 and d_cage > 0 else 0
@@ -42,6 +44,19 @@ def min_reinforcement_check(Ac_mm2, Asc_mm2, pile_dia_mm, axial_load_kN, moment_
     rho_calc = (max(as_m, 0) + max(as_n, 0)) / Ac_mm2 * 100 if Ac_mm2 > 0 else 0
     rho_req = max(rho_code_min, round(rho_calc, 2))
     return rho_prov, rho_req, rho_prov >= rho_req
+
+
+def tension_reinforcement_check(T_service_kN, fy, fos_tension=2.0):
+    """
+    v2.5: Structural check of reinforcement under UPLIFT (tension).
+    Methodology of the project Excel ('DESIGN rock with TENSION'):
+      As_req = FOS * T / (0.85 * fy)   [mm2]
+    with FOS = 2.0 on the service tension load and steel working at 0.85*fy.
+    Returns As_req in mm2.
+    """
+    if fy <= 0 or T_service_kN <= 0:
+        return 0.0
+    return T_service_kN * 1000.0 * fos_tension / (0.85 * fy)
 
 
 def stirrup_spacing_check(pile_dia_mm, bar_dia_mm, stirrup_sp_mm):

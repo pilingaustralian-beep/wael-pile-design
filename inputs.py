@@ -45,7 +45,10 @@ class SoilLayer:
     Ks: float = 1.0             # for Sand
     ignore_skin_friction: bool = False # For socket only analysis
     # Parameters for Rock
-    quc: float = 10.0           # kg/cm²
+    # NOTE: 'quc' is stored internally in kg/cm2 (the geotech engine converts
+    # x98.0665 to kPa). The app converts user units (kPa/MPa/kg-cm2) before
+    # constructing this dataclass. (v2.5)
+    quc: float = 10.0           # kg/cm2 internally
     rock_reduction_factor: float = 0.4 # alpha factor (e.g. 0.4 for Abu Dhabi)
     RQD: float = 0.5
 
@@ -59,7 +62,7 @@ class PileGeometry:
     ground_level: float = 0.0        # m
     gwt_level: float = -5.0          # m
     cover: float = 75.0              # mm
-    
+
     @property
     def toe_level(self):
         return self.cut_off_level - self.pile_length
@@ -74,6 +77,7 @@ class Reinforcement:
 @dataclass
 class Loads:
     working_vertical: float = 1000.0 # kN
+    working_tension: float = 0.0     # kN service uplift load (v2.5)
     horizontal: float = 0.0          # kN
     moment_at_head: float = 0.0      # kN.m
 
@@ -85,6 +89,7 @@ class DesignOptions:
     fcu: float = 40.0                # N/mm²
     fy: float = 460.0                # N/mm²
     E_concrete: float = 30000.0      # MN/m²
-    nh: float = 5.0                 # MN/m³
+    nh: float = 5.0                  # MN/m³
+    rho_min: float = 0.4             # min reinforcement ratio % (v2.5, BS 8110 Chart 14 guidance)
     out_of_position: float = 0.075   # m
     assumed_horizontal_pct: float = 0.03

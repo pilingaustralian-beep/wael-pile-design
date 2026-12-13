@@ -19,11 +19,11 @@ def _rock_skin_friction(layer: SoilLayer, quc_kpa: float, beta_q: float):
         return fs, note
 
     if method == RockMethod.WILLIAMS_PELLS:
-        # Williams & Pells (approx): fs = alpha * sqrt(quc) style / empirical
-        # Common practical form: fs = 0.05 * quc to 0.1*quc depending on rock quality
-        # Using: fs = alpha * 0.1 * quc * beta_q (conservative for sockets)
-        fs = alpha * 0.1 * quc_kpa * beta_q
-        note = f"fs (Williams&Pells) = alpha({alpha}) * 0.1 * quc * beta_rqd({beta_q}) = {fs:.2f} kPa"
+        # Williams & Pells (1980): fs = alpha_f * quc * beta_rqd
+        # alpha_f is the user-input chart factor (from W&P design chart),
+        # beta_rqd is the RQD reduction factor. (v2.5: removed the wrong 0.1 constant)
+        fs = alpha * quc_kpa * beta_q
+        note = f"fs (Williams&Pells) = alpha_chart({alpha}) * quc({quc_kpa:.0f} kPa) * beta_rqd({beta_q}) = {fs:.2f} kPa"
         return fs, note
 
     # Default: Rosenberg & Journeaux / weak vs hard split
@@ -46,6 +46,7 @@ def calculate_layered_bearing(layers: list[SoilLayer], pile: PileGeometry, loads
     Qb = 0.0
     segments_summary = []
     toe_note = "Toe bearing not calculated (check depths)"
+    toe_Es = None  # v2.5: Es of the layer containing the toe (for settlement s2)
     D_m = pile.diameter / 1000.0
     Ab = math.pi * D_m**2 / 4.0
 
@@ -87,7 +88,12 @@ def calculate_layered_bearing(layers: list[SoilLayer], pile: PileGeometry, loads
                 return s
 
             sigma_mid_raw = get_sigma_eff(z_mid)
-            sigma_mid = min(sigma_mid_raw, get_sigma_eff(critical_depth))
+            # Critical-depth capping is a SAND phenomenon only (v2.5: was wrongly
+            # applied to clay and rock layers where sigma_v is not even used)
+            if layer.soil_type == SoilType.SAND:
+                sigma_mid = min(sigma_mid_raw, get_sigma_eff(critical_depth))
+            else:
+                sigma_mid = sigma_mid_raw
 
             f_s = 0.0
             calc_note = ""
@@ -131,7 +137,11 @@ def calculate_layered_bearing(layers: list[SoilLayer], pile: PileGeometry, loads
 
         if L_top <= toe_depth <= L_bottom:
             sigma_toe_raw = get_sigma_eff(toe_depth)
-            sigma_toe = min(sigma_toe_raw, get_sigma_eff(critical_depth))
+            # v2.5: critical-depth cap for SAND toe only
+            if layer.soil_type == SoilType.SAND:
+                sigma_toe = min(sigma_toe_raw, get_sigma_eff(critical_depth))
+            else:
+                sigma_toe = sigma_toe_raw
 
             if layer.soil_type == SoilType.SAND:
                 Qb = sigma_toe * layer.Nq * Ab
@@ -152,6 +162,8 @@ def calculate_layered_bearing(layers: list[SoilLayer], pile: PileGeometry, loads
                 Qb = ncr * quc_kpa * Ab
                 method_name = getattr(layer, "rock_method", RockMethod.ROSENBERG_JOURNEAUX).value
                 toe_note = f"Qb = Ncr({ncr}) [RQD {layer.RQD:.2f}, {method_name}] * quc({quc_kpa:.1f}) * Ab({Ab:.3f})"
+            # v2.5: remember the modulus of the layer containing the toe (for s2)
+            toe_Es = getattr(layer, 'Es', None)
 
     # Settlement
     avg_Es = 0.0
@@ -165,6 +177,25 @@ def calculate_layered_bearing(layers: list[SoilLayer], pile: PileGeometry, loads
             total_L += (l_b - l_t)
     avg_Es = avg_Es / total_L if total_L > 0 else 25000.0
 
+    # v2.5: settlement moduli per physical zone (was a single weighted average
+    # dominated by soft overburden - made socketed piles look far too soft)
+    #   Es_tip      : modulus of the layer containing the toe  -> governs s2
+    #   Es_friction : length-weighted modulus of layers that actually carry
+    #                 skin friction (socket-ignored layers excluded) -> governs s3
+    Es_friction_sum = 0.0
+    Es_friction_L = 0.0
+    for layer in layers:
+        if getattr(layer, 'ignore_skin_friction', False):
+            continue
+        l_t = max(layer.depth_top, pile_top_depth)
+        l_b = min(layer.depth_bottom, toe_depth)
+        if l_b > l_t:
+            es_layer = getattr(layer, 'Es', 25000.0) or 25000.0
+            Es_friction_sum += es_layer * (l_b - l_t)
+            Es_friction_L += (l_b - l_t)
+    Es_friction = Es_friction_sum / Es_friction_L if Es_friction_L > 0 else avg_Es
+    Es_tip = toe_Es if toe_Es else Es_friction
+
     Ep = options.E_concrete * 1000.0
     P_service = loads.working_vertical if loads.working_vertical > 0 else 1.0
     Qu_temp = total_Qs_comp + Qb
@@ -176,8 +207,12 @@ def calculate_layered_bearing(layers: list[SoilLayer], pile: PileGeometry, loads
 
     s1 = (Qb_service + 0.5 * Qs_service) * total_L / (Ab * Ep) * 1000.0 if Ab * Ep > 0 else 0.0
     qb = Qb_service / Ab if Ab > 0 else 0.0
-    s2 = (qb * D_m / avg_Es) * 0.55 * 1000.0 if avg_Es > 0 else 0.0
-    s3 = (Qs_service / (math.pi * D_m * total_L * avg_Es / 1000.0)) * 0.3 * 1000.0 if total_L > 0 and avg_Es > 0 else 0.0
+    s2 = (qb * D_m / Es_tip) * 0.55 * 1000.0 if Es_tip > 0 else 0.0
+    # v2.5 CRITICAL FIX: the old s3 formula was wrong by ~1000/D (it showed
+    # ~900 mm instead of ~0.5-1 mm for a 600 mm pile). Correct Poulos-type form:
+    #   s3 = 0.3 * tau * D / Es   [m]  ->  x1000 = mm,  tau = Qs/(pi*D*L)
+    tau_s = Qs_service / (math.pi * D_m * total_L) if total_L > 0 else 0.0
+    s3 = 0.3 * tau_s * D_m / Es_friction * 1000.0 if Es_friction > 0 else 0.0
     total_settlement = s1 + s2 + s3
 
     Qu_comp = total_Qs_comp + Qb
@@ -185,6 +220,8 @@ def calculate_layered_bearing(layers: list[SoilLayer], pile: PileGeometry, loads
     Qu_tens = total_Qs_tens
     Qall_tens = Qu_tens / (options.fos_geotech * 1.5) if options.fos_geotech > 0 else 0.0
     fos_actual = Qu_comp / loads.working_vertical if loads.working_vertical > 0 else 0.0
+    # v2.5: actual tension FoS against the applied uplift load
+    fos_tension_actual = Qu_tens / loads.working_tension if getattr(loads, "working_tension", 0.0) > 0 else 0.0
 
     l_eff = sum(float(seg["L (m)"]) for seg in segments_summary if "ignored" not in seg["Formula"].lower())
     as_eff = sum(float(seg["Area (m²)"]) for seg in segments_summary if "ignored" not in seg["Formula"].lower())
@@ -201,9 +238,12 @@ def calculate_layered_bearing(layers: list[SoilLayer], pile: PileGeometry, loads
         "Settlement_s2": s2,
         "Settlement_s3": s3,
         "FoS": fos_actual,
+        "FoS_tension": fos_tension_actual,
         "L_eff": l_eff,
         "As_eff": as_eff,
         "Segments": segments_summary,
         "ToeNote": toe_note,
-        "avg_Es": avg_Es
+        "avg_Es": Es_friction,
+        "Es_tip": Es_tip,
+        "avg_Es_all": avg_Es
     }
