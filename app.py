@@ -1,4 +1,3 @@
-# app.py
 import streamlit as st
 import pandas as pd
 import numpy as np
@@ -136,7 +135,9 @@ initial_values = {
     "nh": 5.0,   # Subgrade modulus (MN/m³)
     "rho_min_ui": 0.4,    # min reinforcement ratio % (v2.5, BS 8110 / Abu Dhabi 0.8%)
     "quc_unit": "MPa",    # units of rock UCS input (v2.5); library values are MPa
-    "rock_method_ui": "Rosenberg & Journeaux"
+    "rock_method_ui": "Rosenberg & Journeaux",
+    "quc_toe": 0.0,       # v2.6: optional separate toe UCS for end bearing (same unit as quc_unit)
+    "force_unit": "طن (t)"  # v2.6: display units for forces in results
 }
 
 for key, val in initial_values.items():
@@ -144,6 +145,17 @@ for key, val in initial_values.items():
         st.session_state[key] = val
 
 # --- 2. Helper Functions ---
+KN_PER_TON = 9.80665  # exact kN per tonne-force (the Excel sheet divides by 10, ~2% difference)
+
+def fmt_force(kn: float, decimals: int = 1) -> str:
+    """v2.6: format a force (given in kN) according to the display-units selector."""
+    mode = st.session_state.get("force_unit", "طن (t)")
+    if mode == "kN":
+        return f"{kn:,.{decimals}f} kN"
+    if mode == "الاثنان (t + kN)":
+        return f"{kn / KN_PER_TON:,.{decimals}f} t ({kn:,.0f} kN)"
+    return f"{kn / KN_PER_TON:,.{decimals}f} t"
+
 def sync_data(data):
     if "project" in data:
         st.session_state.proj_name = data["project"].get("name", initial_values["proj_name"])
@@ -163,6 +175,11 @@ def sync_data(data):
         rm_ui = data["settings"].get("rock_method_ui", "Rosenberg & Journeaux")
         if rm_ui in ("Rosenberg & Journeaux", "Williams & Pells", "Simple Adhesion (α)"):
             st.session_state.rock_method_ui = rm_ui
+        # v2.6: toe UCS override + force display units
+        st.session_state.quc_toe = float(data["settings"].get("quc_toe", 0.0))
+        fu = data["settings"].get("force_unit", "طن (t)")
+        if fu in ("طن (t)", "kN", "الاثنان (t + kN)"):
+            st.session_state.force_unit = fu
     if "geometry" in data:
         st.session_state.dia = float(data["geometry"].get("dia", initial_values["dia"]))
         st.session_state.length = float(data["geometry"].get("length", initial_values["length"]))
@@ -206,7 +223,7 @@ def get_download_data():
         "geometry": {"dia": st.session_state.dia, "length": st.session_state.length, "cut_off": st.session_state.cut_off, "ground_lvl": st.session_state.ground_lvl, "gwt": st.session_state.gwt},
         "loads": {"p_vertical": st.session_state.p_vertical, "p_tension": st.session_state.p_tension, "p_horizontal": st.session_state.p_horizontal, "allowable_deflection": st.session_state.allowable_deflection, "fcu": st.session_state.fcu, "fy": st.session_state.fy},
         "reinf": {"bar_dia": st.session_state.bar_dia, "bar_num": st.session_state.bar_num, "stirrup_dia": st.session_state.stirrup_dia, "stirrup_sp": st.session_state.stirrup_sp},
-        "settings": {"socket_mode": st.session_state.socket_mode, "fos_geotech": st.session_state.fos_geotech, "nh": st.session_state.nh, "rho_min": st.session_state.rho_min_ui, "quc_unit": st.session_state.quc_unit, "rock_method_ui": st.session_state.get("rock_method_ui", "Rosenberg & Journeaux")},
+        "settings": {"socket_mode": st.session_state.socket_mode, "fos_geotech": st.session_state.fos_geotech, "nh": st.session_state.nh, "rho_min": st.session_state.rho_min_ui, "quc_unit": st.session_state.quc_unit, "rock_method_ui": st.session_state.get("rock_method_ui", "Rosenberg & Journeaux"), "quc_toe": st.session_state.get("quc_toe", 0.0), "force_unit": st.session_state.get("force_unit", "طن (t)")},
         "layers": st.session_state.layers_df.to_dict(orient="records")
     }
     return json.dumps(data, indent=4)
@@ -223,10 +240,12 @@ if uploaded_file:
 st.sidebar.divider()
 st.sidebar.subheader("⚙️ Global Design Options")
 st.sidebar.checkbox("Socket Analysis Mode", key="socket_mode", help="Ignore skin friction for all layers above the first rock layer. Use for rock-socketed piles.")
-st.sidebar.number_input("Geotech Factor of Safety (FoS)", 1.5, 5.0, key="fos_geotech", help="Typical 2.0–3.0 for bored piles (compression).")
+st.sidebar.number_input("Geotech Factor of Safety (FoS)", 1.5, 5.0, key="fos_geotech", help="Required geotech FoS in compression. BS 8004:1986 works with 2.0–3.0: 2.0 when justified by load tests / well-known ground (the Excel sheet judged FoS = 2.004 against 2.0), or 2.5–3.0 when the project specification demands it. The tension (uplift) requirement = this value × 1.5.")
 st.sidebar.number_input("Subgrade Modulus nh (MN/m³)", 0.5, 50.0, key="nh", help="Lateral analysis for sand. Typical: 2–5 loose, 5–15 medium, 15–40 dense.")
 st.sidebar.number_input("Min Reinforcement Ratio (%)", 0.4, 1.5, key="rho_min_ui", help="BS 8110 absolute minimum = 0.4%. Abu Dhabi practice for Ø600 piles with fy = 460 MPa commonly requires 0.8% (BS 8110 Chart 14).")
 st.sidebar.selectbox("Rock UCS Input Units", ["MPa", "kPa", "kg/cm²"], key="quc_unit", help="Units of the value typed in the 'Phi/Cu/quc' column for rock layers. The built-in soil library uses MPa. Internally converted to kg/cm² (1 MPa = 10.197 kg/cm²).")
+st.sidebar.number_input("Toe UCS for End Bearing (optional)", 0.0, 25000.0, key="quc_toe", help="v2.6: a SEPARATE UCS used only for end bearing Qb at the pile toe, entered in the SAME unit chosen above (kPa / MPa / kg/cm²). Leave 0 to use the toe rock layer's own UCS. Example: shaft UCS = 1500 kPa but toe UCS = 1590 kPa (as in the Excel sheet) → enter 1590 so Qb matches the sheet exactly.")
+st.sidebar.selectbox("Force Units in Results", ["طن (t)", "kN", "الاثنان (t + kN)"], key="force_unit", help="v2.6: display units for capacities and loads in the Analysis and Report tabs. Conversion uses 1 t = 9.80665 kN. Note: the Excel sheet divides by 10, so its ton values are ~2% lower than the exact conversion.")
 st.sidebar.selectbox(
     "Rock Socket Method",
     ["Rosenberg & Journeaux", "Williams & Pells", "Simple Adhesion (α)"],
@@ -256,8 +275,8 @@ st.sidebar.markdown(
     <div class="dev-signature" style="text-align: center; padding: 10px; border-top: 1px solid #eee; margin-top: 20px;">
         <p style="margin: 0; color: #666; font-size: 0.8em;">Developed by:</p>
             <p style="margin: 0; color: #1e3a8a; font-weight: bold; font-size: 1.1em;">Eng. Wael Radwan</p>
-            <p style="margin: 0; color: #d32f2f; font-weight: bold; font-size: 0.9em;">VERSION 2.5.1</p>
-            <p style="margin: 0; color: #999; font-size: 0.75em;">Crash fix + Rock method saved in project</p>
+            <p style="margin: 0; color: #d32f2f; font-weight: bold; font-size: 0.9em;">VERSION 2.6</p>
+            <p style="margin: 0; color: #999; font-size: 0.75em;">Toe UCS for end bearing + ton/kN display units</p>
     </div>
     """,
     unsafe_allow_html=True
@@ -278,7 +297,9 @@ with tab1:
     with col2:
         st.subheader("Loads & Materials")
         st.number_input("Working Vertical Load (kN)", 0.0, 50000.0, key="p_vertical", help="Service (working) axial load used for FoS and settlement.")
+        st.caption(f"≈ {st.session_state.p_vertical / KN_PER_TON:.1f} t")
         st.number_input("Working Tension / Uplift Load (kN)", 0.0, 20000.0, key="p_tension", help="Service uplift load (e.g. 294 kN ≈ 30 t). Drives the tension FoS and uplift reinforcement checks. Leave 0 if the pile carries no uplift.")
+        st.caption(f"≈ {st.session_state.p_tension / KN_PER_TON:.1f} t")
         st.number_input("Horizontal Load (kN) [0 for auto 3%]", 0.0, 5000.0, key="p_horizontal", help="If 0, program uses 3% of vertical load for lateral analysis.")
         st.number_input("Allowable Lateral Deflection (mm)", 1.0, 100.0, key="allowable_deflection", help="Serviceability limit for pile head deflection.")
         st.number_input("Concrete Grade fcu (N/mm²)", 20.0, 100.0, key="fcu", help="Characteristic cube strength (e.g. 40 MPa).")
@@ -492,12 +513,27 @@ with tab4:
     
     pile = PileGeometry(diameter=dia, pile_length=length, cut_off_level=cut_off, ground_level=ground_lvl, gwt_level=gwt)
     loads = Loads(working_vertical=p_vertical, working_tension=p_tension, horizontal=p_horizontal)
+
+    # v2.6: optional separate toe UCS for end bearing, converted from the
+    # selected UCS input units (kPa/MPa/kg/cm²) to the internal kg/cm² storage.
+    quc_toe_override = None
+    quc_toe_raw = float(st.session_state.get("quc_toe", 0.0) or 0.0)
+    if quc_toe_raw > 0:
+        toe_unit = st.session_state.get("quc_unit", "MPa")
+        if toe_unit == "kPa":
+            quc_toe_override = quc_toe_raw / 98.0665
+        elif toe_unit == "kg/cm²":
+            quc_toe_override = quc_toe_raw
+        else:
+            quc_toe_override = quc_toe_raw * 10.1972
+
     options = DesignOptions(
         fcu=fcu, 
         fy=fy, 
         E_concrete=get_concrete_modulus(fcu), 
         fos_geotech=st.session_state.fos_geotech,
-        nh=st.session_state.nh
+        nh=st.session_state.nh,
+        quc_toe_override=quc_toe_override
     )
     reinf = Reinforcement(bar_diameter=bar_dia, num_bars=bar_num, stirrup_diameter=stirrup_dia, stirrup_spacing=stirrup_sp)
     
@@ -617,9 +653,9 @@ with tab4:
         rho_prov, rho_req, rho_ok = min_reinforcement_check(Ac, Asc, dia, p_vertical, Mmax, fcu, fy, rho_min_code=st.session_state.get("rho_min_ui", 0.4))
 
         m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Geotech FoS", f"{geo_res.get('FoS', 0):.2f}", delta="Safe" if geo_res.get('FoS', 0) >= st.session_state.fos_geotech else "Unsafe")
-        m2.metric("Safe Comp (kN)", f"{geo_res.get('Qall', 0):.0f}")
-        m3.metric("Safe Tens (kN)", f"{geo_res.get('Qall_tens', 0):.0f}")
+        m1.metric(f"Geotech FoS (req ≥ {st.session_state.fos_geotech:.2f})", f"{geo_res.get('FoS', 0):.2f}", delta="Safe" if geo_res.get('FoS', 0) >= st.session_state.fos_geotech else "Unsafe")
+        m2.metric("Safe Comp", fmt_force(geo_res.get('Qall', 0), 0))
+        m3.metric("Safe Tens", fmt_force(geo_res.get('Qall_tens', 0), 0))
         m4.metric("Settlement (mm)", f"{geo_res.get('Settlement', 0):.1f}")
 
         if p_tension > 0:
@@ -698,7 +734,9 @@ with tab5:
                 <tr><th>Steel fy</th><td>{fy} MPa</td></tr>
                 <tr><th>Factor of Safety</th><td>{options.fos_geotech}</td></tr>
                 <tr><th>nh (Subgrade)</th><td>{options.nh} MN/m³</td></tr>
-                <tr><th>Working Tension</th><td>{p_tension:.1f} kN</td></tr>
+                <tr><th>Working Vertical</th><td>{p_vertical / KN_PER_TON:.1f} t ({p_vertical:.0f} kN)</td></tr>
+                <tr><th>Working Tension</th><td>{p_tension / KN_PER_TON:.1f} t ({p_tension:.0f} kN)</td></tr>
+                <tr><th>Toe UCS (End Bearing)</th><td>{quc_toe_raw:.0f} {'(override)' if quc_toe_override else '(= toe layer UCS)'}</td></tr>
             </table>
             """
             st.markdown(param_html, unsafe_allow_html=True)
@@ -718,10 +756,10 @@ with tab5:
 
         st.markdown('<div class="section-header">2. GEOTECHNICAL ANALYSIS RESULTS</div>', unsafe_allow_html=True)
         c_res1, c_res2, c_res3, c_res4 = st.columns(4)
-        c_res1.metric("Ult. Compression (Qu)", f"{geo_res.get('Qu', 0):.1f} kN")
-        c_res2.metric("Safe Compression (Qall)", f"{geo_res.get('Qall', 0):.1f} kN")
-        c_res3.metric("Ult. Tension (Qu_t)", f"{geo_res.get('Qu_tens', 0):.1f} kN")
-        c_res4.metric("Safe Tension (Qall_t)", f"{geo_res.get('Qall_tens', 0):.1f} kN")
+        c_res1.metric("Ult. Compression (Qu)", fmt_force(geo_res.get('Qu', 0), 1))
+        c_res2.metric("Safe Compression (Qall)", fmt_force(geo_res.get('Qall', 0), 1))
+        c_res3.metric("Ult. Tension (Qu_t)", fmt_force(geo_res.get('Qu_tens', 0), 1))
+        c_res4.metric("Safe Tension (Qall_t)", fmt_force(geo_res.get('Qall_tens', 0), 1))
         
         with st.expander("📝 Detailed Geotechnical Calculations", expanded=True):
             st.markdown("**A. Shaft Friction (Qs):**")
@@ -730,26 +768,27 @@ with tab5:
                  st.table(pd.DataFrame(geo_res["Segments"]))
             else:
                  st.write("No detailed segment data available.")
-            st.markdown(f"**ΣQs = {geo_res.get('Qs', 0):.2f} kN**")
+            st.markdown(f"**ΣQs = {fmt_force(geo_res.get('Qs', 0), 2)}**")
             
             st.markdown("**B. Toe Bearing (Qb):**")
             st.markdown(f"Toe Area (Ab) = π * D² / 4 = {math.pi*(pile.diameter/1000)**2/4:.4f} m²")
             st.code(geo_res.get("ToeNote", "No toe note available."))
-            st.markdown(f"**Qb = {geo_res.get('Qb', 0):.2f} kN**")
+            st.markdown(f"**Qb = {fmt_force(geo_res.get('Qb', 0), 2)}**")
             
             st.markdown("**C. Total Capacity:**")
-            st.markdown(f"Qu = Qs + Qb = {geo_res.get('Qs', 0):.2f} + {geo_res.get('Qb', 0):.2f} = **{geo_res.get('Qu', 0):.2f} kN**")
-            st.markdown(f"Qall = Qu / FoS_req = {geo_res.get('Qu', 0):.2f} / {options.fos_geotech} = **{geo_res.get('Qall', 0):.2f} kN**")
+            st.markdown(f"Qu = Qs + Qb = {geo_res.get('Qs', 0):.2f} + {geo_res.get('Qb', 0):.2f} = **{fmt_force(geo_res.get('Qu', 0), 2)}**")
+            st.markdown(f"Qall = Qu / FoS_req = {geo_res.get('Qu', 0):.2f} / {options.fos_geotech} = **{fmt_force(geo_res.get('Qall', 0), 2)}**")
+            st.markdown(f"FoS (actual) = Qu / Working Load = {geo_res.get('Qu', 0):.1f} / {p_vertical:.1f} = **{geo_res.get('FoS', 0):.3f}** → required ≥ {options.fos_geotech} → {'✅ PASS' if geo_res.get('FoS', 0) >= options.fos_geotech else '❌ FAIL'}")
 
             st.markdown("---")
             st.markdown("**D. Tension/Uplift Capacity:**")
-            st.write(f"- Ultimate Tension (Qu_t) = ΣQs = **{geo_res.get('Qu_tens', 0):.2f} kN**")
-            st.write(f"- Safe Tension (Qall_t) = Qu_t / (FoS_geo * 1.5) = **{geo_res.get('Qall_tens', 0):.2f} kN**")
+            st.write(f"- Ultimate Tension (Qu_t) = ΣQs = **{fmt_force(geo_res.get('Qu_tens', 0), 2)}**")
+            st.write(f"- Safe Tension (Qall_t) = Qu_t / (FoS_geo * 1.5) = **{fmt_force(geo_res.get('Qall_tens', 0), 2)}**")
             if p_tension > 0:
                 fos_t_act = geo_res.get('FoS_tension', 0)
                 req_t_fos = options.fos_geotech * 1.5
                 as_uplift = tension_reinforcement_check(p_tension, fy, fos_tension=2.0)
-                st.write(f"- Applied uplift load T = **{p_tension:.1f} kN** → Actual FoS = Qu_t / T = **{fos_t_act:.2f}** (required ≥ {req_t_fos:.2f}) → {'✅ PASS' if fos_t_act >= req_t_fos else '❌ FAIL'}")
+                st.write(f"- Applied uplift load T = **{fmt_force(p_tension, 1)}** → Actual FoS = Qu_t / T = **{fos_t_act:.2f}** (required ≥ {req_t_fos:.2f}) → {'✅ PASS' if fos_t_act >= req_t_fos else '❌ FAIL'}")
                 st.write(f"- Uplift steel: As_req = T × 2.0 / (0.85·fy) = **{as_uplift:.0f} mm²** vs provided **{Asc:.0f} mm²** ({bar_num}T{bar_dia}) → {'✅ PASS' if Asc >= as_uplift else '❌ FAIL — add bars or increase bar diameter'}")
             
             st.markdown("---")
@@ -884,4 +923,4 @@ with tab5:
     """, unsafe_allow_html=True)
 
 st.sidebar.markdown("---")
-st.sidebar.caption("v2.5.1 - UnboundLocalError fix + rock method in project file")
+st.sidebar.caption("v2.6 - Toe UCS for end bearing + ton/kN display units")
