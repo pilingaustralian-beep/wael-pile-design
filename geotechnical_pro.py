@@ -57,6 +57,29 @@ def calculate_layered_bearing(layers: list[SoilLayer], pile: PileGeometry, loads
     critical_depth = 15.0 * D_m
     current_sigma_v_eff = 0.0
 
+    # v2.5.1 FIX: get_sigma_eff was previously defined INSIDE the "if z_end > z_start"
+    # block, so any first layer that does not overlap the pile segment range
+    # (e.g. cut-off deeper than the first layer bottom) left the name unbound
+    # when called below -> UnboundLocalError. It only uses `layers` and
+    # `gwt_depth`, so it is safe (and required) to define it once, here.
+    def get_sigma_eff(depth):
+        s = 0.0
+        for l in layers:
+            l_t = l.depth_top
+            l_b = min(l.depth_bottom, depth)
+            if l_b > l_t:
+                z_w = gwt_depth
+                if l_b <= z_w:
+                    s += (l_b - l_t) * l.gamma
+                elif l_t >= z_w:
+                    s += (l_b - l_t) * (l.gamma - 9.81)
+                else:
+                    s += (z_w - l_t) * l.gamma
+                    s += (l_b - z_w) * (l.gamma - 9.81)
+            if l.depth_bottom >= depth:
+                break
+        return s
+
     for layer in layers:
         L_top = layer.depth_top
         L_bottom = layer.depth_bottom
@@ -68,24 +91,6 @@ def calculate_layered_bearing(layers: list[SoilLayer], pile: PileGeometry, loads
             seg_length = z_end - z_start
             As_seg = math.pi * D_m * seg_length
             z_mid = (z_start + z_end) / 2.0
-
-            def get_sigma_eff(depth):
-                s = 0.0
-                for l in layers:
-                    l_t = l.depth_top
-                    l_b = min(l.depth_bottom, depth)
-                    if l_b > l_t:
-                        z_w = gwt_depth
-                        if l_b <= z_w:
-                            s += (l_b - l_t) * l.gamma
-                        elif l_t >= z_w:
-                            s += (l_b - l_t) * (l.gamma - 9.81)
-                        else:
-                            s += (z_w - l_t) * l.gamma
-                            s += (l_b - z_w) * (l.gamma - 9.81)
-                    if l.depth_bottom >= depth:
-                        break
-                return s
 
             sigma_mid_raw = get_sigma_eff(z_mid)
             # Critical-depth capping is a SAND phenomenon only (v2.5: was wrongly
