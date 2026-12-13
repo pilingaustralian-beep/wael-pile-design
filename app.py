@@ -275,8 +275,8 @@ st.sidebar.markdown(
     <div class="dev-signature" style="text-align: center; padding: 10px; border-top: 1px solid #eee; margin-top: 20px;">
         <p style="margin: 0; color: #666; font-size: 0.8em;">Developed by:</p>
             <p style="margin: 0; color: #1e3a8a; font-weight: bold; font-size: 1.1em;">Eng. Wael Radwan</p>
-            <p style="margin: 0; color: #d32f2f; font-weight: bold; font-size: 0.9em;">VERSION 2.6</p>
-            <p style="margin: 0; color: #999; font-size: 0.75em;">Toe UCS for end bearing + ton/kN display units</p>
+            <p style="margin: 0; color: #d32f2f; font-weight: bold; font-size: 0.9em;">VERSION 2.6.1</p>
+            <p style="margin: 0; color: #999; font-size: 0.75em;">Toe UCS + ton/kN units + deployment hardening</p>
     </div>
     """,
     unsafe_allow_html=True
@@ -527,14 +527,26 @@ with tab4:
         else:
             quc_toe_override = quc_toe_raw * 10.1972
 
-    options = DesignOptions(
-        fcu=fcu, 
-        fy=fy, 
-        E_concrete=get_concrete_modulus(fcu), 
+    # v2.6.1 HARDENING: build DesignOptions via a kwargs dict and pass
+    # quc_toe_override ONLY when the loaded inputs module actually defines
+    # that field. A partially-synced deployment (new app.py running together
+    # with a cached old inputs.py) used to crash here with:
+    #   TypeError: DesignOptions() got an unexpected keyword argument
+    #              'quc_toe_override'
+    # The engine (geotechnical_pro) already reads this option defensively
+    # via getattr(), so omitting it stays fully functional.
+    import dataclasses as _dc
+    _opt_fields = {f.name for f in _dc.fields(DesignOptions)}
+    _opt_kwargs = dict(
+        fcu=fcu,
+        fy=fy,
+        E_concrete=get_concrete_modulus(fcu),
         fos_geotech=st.session_state.fos_geotech,
         nh=st.session_state.nh,
-        quc_toe_override=quc_toe_override
     )
+    if "quc_toe_override" in _opt_fields:
+        _opt_kwargs["quc_toe_override"] = quc_toe_override
+    options = DesignOptions(**_opt_kwargs)
     reinf = Reinforcement(bar_diameter=bar_dia, num_bars=bar_num, stirrup_diameter=stirrup_dia, stirrup_spacing=stirrup_sp)
     
     layers = []
@@ -619,8 +631,13 @@ with tab4:
         )
         layers.append(layer)
     
+    # v2.6.1 HARDENING: stop the script when no layers exist. The Report tab
+    # below reads geo_res / Ac / m_graph ... which are only defined inside the
+    # analysis branch; without st.stop() an empty layer list crashed the
+    # Report tab with NameError instead of showing a friendly message.
     if not layers:
         st.error("No soil layers defined. Please add soil layers in the 'Soil Profile' tab.")
+        st.stop()
     else:
         geo_res = calculate_layered_bearing(layers, pile, loads, options)
         Ac = math.pi * dia**2 / 4.0
@@ -923,4 +940,4 @@ with tab5:
     """, unsafe_allow_html=True)
 
 st.sidebar.markdown("---")
-st.sidebar.caption("v2.6 - Toe UCS for end bearing + ton/kN display units")
+st.sidebar.caption("v2.6.1 - hardened DesignOptions build (stale-module TypeError fix) + Report-tab guard")
