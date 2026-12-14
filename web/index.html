@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pile Design Suite — Geotechnical &amp; Structural Design of Bored Piles</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/styles.css">
+<script src="https://cdn.plot.ly/plotly-2.35.2.min.js" charset="utf-8"></script>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <div class="brand-mark">PD</div>
+      <div>
+        <div class="brand-name">Pile Design Suite</div>
+        <div class="brand-sub">Bored piles in soil &amp; rock — geotech + structural</div>
+      </div>
+    </div>
+    <div class="topbar-meta">
+      <span class="chip">web v3.0</span>
+      <span class="chip">engine v2.7</span>
+      <span class="chip credit">Developed by Eng. Wael Radwan</span>
+    </div>
+  </div>
+</header>
+
+<main class="layout">
+
+  <!-- ══════════ INPUTS ══════════ -->
+  <aside class="inputs">
+
+    <section class="card">
+      <h2>Project</h2>
+      <div class="grid2">
+        <label>Project name<input id="proj-name" type="text" value="New Project"></label>
+        <label>Job number<input id="proj-job" type="text" value="J-2026-001"></label>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Geometry &amp; Levels</h2>
+      <div class="grid3">
+        <label>Diameter (mm)<input id="geo-dia" type="number" step="10" min="300" max="3000" value="600"></label>
+        <label>Pile length (m)<input id="geo-length" type="number" step="0.1" min="1" value="8.0"></label>
+        <label>Cut-off level (m)<input id="geo-cutoff" type="number" step="0.1" value="0.0"></label>
+        <label>Ground level (m)<input id="geo-ground" type="number" step="0.1" value="0.0"></label>
+        <label>Water table (m)<input id="geo-gwt" type="number" step="0.1" value="-1.9"></label>
+        <label>Cover (mm)<input id="geo-cover" type="number" step="5" min="30" value="75"></label>
+      </div>
+      <p class="hint">Levels relative to datum. Depths in the soil profile are measured downward from ground surface.</p>
+    </section>
+
+    <section class="card">
+      <h2>Working Loads</h2>
+      <div class="grid3">
+        <label>Vertical (kN)<input id="load-vertical" type="number" step="10" min="0" value="1800"></label>
+        <label>Tension / uplift (kN)<input id="load-tension" type="number" step="10" min="0" value="294"></label>
+        <label>Horizontal (kN)<input id="load-horizontal" type="number" step="10" min="0" value="0"></label>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Concrete &amp; Reinforcement</h2>
+      <div class="grid3">
+        <label>fcu (MPa)<input id="conc-fcu" type="number" step="5" min="20" max="100" value="40"></label>
+        <label>fy (MPa)<input id="conc-fy" type="number" step="20" min="250" value="460"></label>
+        <label>Bar Ø (mm)<input id="reinf-bar-dia" type="number" step="2" min="10" value="16"></label>
+        <label>Number of bars<input id="reinf-num" type="number" step="1" min="4" value="12"></label>
+        <label>Stirrup Ø (mm)<input id="reinf-stirrup-dia" type="number" step="1" min="6" value="8"></label>
+        <label>Stirrup spacing (mm)<input id="reinf-stirrup-sp" type="number" step="10" min="50" value="150"></label>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Design Settings</h2>
+      <div class="grid3">
+        <label>Required geotech FoS<input id="set-fos" type="number" step="0.05" min="1.5" max="5" value="2.50"></label>
+        <label>Subgrade nh (MN/m³)<input id="set-nh" type="number" step="1" min="1" value="5"></label>
+        <label>Min reinf. ratio ρ (%)<input id="set-rho" type="number" step="0.1" min="0.2" max="2" value="0.8"></label>
+        <label>UCS input unit
+          <select id="set-quc-unit">
+            <option value="kPa">kPa</option>
+            <option value="MPa" selected>MPa</option>
+            <option value="kg/cm2">kg/cm²</option>
+          </select>
+        </label>
+        <label>Toe UCS for end bearing<input id="set-quc-toe" type="number" step="0.01" min="0" value="1.59"></label>
+        <label>Display units
+          <select id="set-force-unit">
+            <option value="t" selected>tonne (t)</option>
+            <option value="kN">kN</option>
+            <option value="both">t + kN</option>
+          </select>
+        </label>
+        <label class="span2">Rock socket friction method
+          <select id="set-rock-method">
+            <option value="rosenberg">Rosenberg &amp; Journeaux</option>
+            <option value="williams">Williams &amp; Pells</option>
+            <option value="adhesion" selected>Simple Adhesion (α × UCS)</option>
+          </select>
+        </label>
+        <label class="check"><input id="set-socket" type="checkbox" checked> Socket analysis mode (ignore skin friction above rock)</label>
+      </div>
+      <p class="hint">Toe UCS 0 = use the rock layer's own UCS at the base (leave 0 unless the borehole gives a separate toe value).</p>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Soil Profile</h2>
+        <button id="btn-add-layer" class="btn ghost small" type="button">+ Add layer</button>
+      </div>
+      <div class="table-scroll">
+        <table id="layers-table" class="layers-table">
+          <thead>
+            <tr>
+              <th>Name</th><th>Type</th><th>Top&nbsp;(m)</th><th>Bot&nbsp;(m)</th>
+              <th>γ&nbsp;(kN/m³)</th><th>φ°&nbsp;/&nbsp;Cu&nbsp;/&nbsp;UCS</th><th>Nq&nbsp;/&nbsp;α&nbsp;/&nbsp;Nc</th>
+              <th>Es&nbsp;(kPa)</th><th>α&nbsp;rock</th><th>RQD</th><th></th>
+            </tr>
+          </thead>
+          <tbody id="layers-body"></tbody>
+        </table>
+      </div>
+      <p class="hint">Rock rows: <b>φ/Cu/UCS</b> holds the UCS (in the selected unit) and <b>α rock</b> the friction reduction factor.</p>
+      <div class="row-actions">
+        <button id="btn-sample" class="btn ghost" type="button">Load sample (Excel case)</button>
+        <button id="btn-export" class="btn ghost" type="button">Export JSON</button>
+        <button id="btn-import" class="btn ghost" type="button">Import JSON</button>
+        <input id="file-import" type="file" accept=".json" hidden>
+      </div>
+    </section>
+
+    <div class="run-actions">
+      <button id="btn-calculate" class="btn primary" type="button">Calculate</button>
+      <button id="btn-study" class="btn secondary" type="button">Length study</button>
+    </div>
+  </aside>
+
+  <!-- ══════════ RESULTS ══════════ -->
+  <section class="results">
+    <div id="placeholder" class="placeholder card">
+      <h3>No results yet</h3>
+      <p>Load the sample project (the verified Excel case: Ø600 × 8.0 m, toe UCS 1590&nbsp;kPa) and press <b>Calculate</b>. Expected: Qu = 3,606.4&nbsp;kN = 360.6&nbsp;t, FoS = 2.00.</p>
+    </div>
+
+    <div id="results-area" hidden>
+      <div id="status-banner" class="banner"></div>
+
+      <div class="kpi-grid">
+        <div class="kpi"><span class="kpi-label">Geotech FoS</span><span class="kpi-value" id="kpi-fos">—</span><span class="kpi-sub" id="kpi-fos-sub"></span></div>
+        <div class="kpi"><span class="kpi-label">Safe compression (Qall)</span><span class="kpi-value" id="kpi-qall">—</span><span class="kpi-sub">Qu / required FoS</span></div>
+        <div class="kpi"><span class="kpi-label">Ultimate capacity (Qu)</span><span class="kpi-value" id="kpi-qu">—</span><span class="kpi-sub" id="kpi-qu-sub"></span></div>
+        <div class="kpi"><span class="kpi-label">Settlement</span><span class="kpi-value" id="kpi-settle">—</span><span class="kpi-sub">elastic estimate</span></div>
+        <div class="kpi"><span class="kpi-label">Tension FoS (actual)</span><span class="kpi-value" id="kpi-tfos">—</span><span class="kpi-sub" id="kpi-tfos-sub"></span></div>
+        <div class="kpi"><span class="kpi-label">Safe tension (Qall_t)</span><span class="kpi-value" id="kpi-qallt">—</span><span class="kpi-sub">Qu_t / (FoS × 1.5)</span></div>
+      </div>
+
+      <section class="card">
+        <h2>Length Optimization Study</h2>
+        <p class="hint">Every scan re-runs the full engine with the current inputs — only the pile length changes.</p>
+        <div id="study-chart"></div>
+        <div id="study-note" class="note"></div>
+        <div class="table-scroll"><div id="study-table"></div></div>
+      </section>
+
+      <section class="card">
+        <h2>Capacity Breakdown</h2>
+        <div id="contrib-chart"></div>
+        <div class="table-scroll">
+          <table class="data-table" id="segments-table">
+            <thead><tr><th>Layer</th><th>Type</th><th>Length (m)</th><th>Area (m²)</th><th>Formula</th><th>Qs (kN)</th></tr></thead>
+            <tbody id="segments-body"></tbody>
+          </table>
+        </div>
+        <div id="toe-note" class="note"></div>
+      </section>
+
+      <section class="card">
+        <h2>Pile &amp; Ground Visuals</h2>
+        <div class="visual-grid">
+          <figure><figcaption>Longitudinal profile</figcaption><div id="svg-profile"></div></figure>
+          <figure><figcaption>Cross-section</figcaption><div id="svg-section"></div></figure>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Structural Checks</h2>
+        <div class="table-scroll"><div id="structural-table"></div></div>
+        <div id="nm-chart"></div>
+      </section>
+
+      <section class="card">
+        <h2>Lateral Response (Reese–Matlock)</h2>
+        <div id="moment-chart"></div>
+      </section>
+    </div>
+  </section>
+</main>
+
+<footer class="footer">
+  Pile Design Suite v3.0 · engine v2.7 (golden-parity verified against the Excel methodology) · Deployed free on Vercel · Developed by Eng. Wael Radwan
+</footer>
+
+<script src="js/app.js"></script>
+</body>
+</html>

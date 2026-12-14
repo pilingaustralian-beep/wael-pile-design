@@ -1,0 +1,560 @@
+"""
+Pile Design Suite - Vercel API bridge (web v3.0.0)
+---------------------------------------------------
+FastAPI endpoint that calls the UNCHANGED v2.7 calculation engine
+(geotechnical_pro.calculate_layered_bearing + structural checks) with input
+objects built EXACTLY like the Streamlit app builds them: same defaults,
+same UCS unit conversions (kPa / MPa / kg/cm2 -> internal kg/cm2), same
+socket-mode pre-rock friction-ignoring logic, same RQD normalization.
+
+Golden parity case (Excel methodology sheet):
+    dia 600 mm, L = 8.0 m, shaft UCS 1500 kPa, toe UCS override 1590 kPa,
+    P = 1800 kN  ->  Qu = 3606.39 kN, FoS = 2.004
+
+Single entry point (action dispatch, avoids any rewrite ambiguity):
+    GET  /            -> health / meta
+    POST /api/index   -> {"action": "calculate" | "length_study", "payload": {...}}
+
+The engine's internal enum values are Arabic; every engine-emitted string is
+translated here so the web app stays 100% English.
+"""
+import math
+import os
+import sys
+
+API_DIR = os.path.dirname(os.path.abspath(__file__))
+if API_DIR not in sys.path:
+    sys.path.insert(0, API_DIR)
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from inputs import SoilLayer, PileGeometry, Loads, DesignOptions, SoilType, RockMethod
+from geotechnical_pro import calculate_layered_bearing
+from structural import (
+    concrete_stress_check,
+    get_concrete_modulus,
+    reinforcement_area,
+    ultimate_axial_capacity,
+    min_reinforcement_check,
+    tension_reinforcement_check,
+    stirrup_spacing_check,
+    generate_interaction_diagram,
+)
+from reese_matlock import moment_and_distribution
+
+ENGINE_VERSION = "v2.7"
+WEB_VERSION = "v3.0.0"
+KN_PER_TON = 9.80665
+
+# ---- translations of engine-emitted strings (engine internals stay untouched) ----
+SOIL_TYPE_EN = {"رمل": "Sand", "طين": "Clay", "صخر": "Rock"}
+ROCK_METHOD_EN = {
+    "التصاق بسيط (α)": "Simple Adhesion (alpha)",
+    "Williams & Pells": "Williams & Pells",
+    "Rosenberg & Journeaux": "Rosenberg & Journeaux",
+}
+
+TYPE_MAP = {"sand": SoilType.SAND, "clay": SoilType.CLAY, "rock": SoilType.ROCK}
+ROCK_METHOD_MAP = {
+    "rosenberg": RockMethod.ROSENBERG_JOURNEAUX,
+    "williams": RockMethod.WILLIAMS_PELLS,
+    "adhesion": RockMethod.ADHESION,
+}
+
+
+# ---------------------------------------------------------------- helpers ----
+def _f(value, default):
+    """Float with fallback (mirrors the app's pd.notna handling)."""
+    try:
+        v = float(value)
+        return v
+    except (TypeError, ValueError):
+        return float(default)
+
+
+def _ucs_to_internal(value: float, unit: str) -> float:
+    """User UCS value -> internal kg/cm2. Same constants as app.py v2.5/v2.6."""
+    if unit == "kPa":
+        return value / 98.0665
+    if unit == "kg/cm2":
+        return value
+    return value * 10.1972  # MPa (default)
+
+
+def _py(value):
+    """Convert numpy scalars/arrays to plain python for JSON."""
+    if hasattr(value, "tolist"):
+        return value.tolist()
+    if hasattr(value, "item"):
+        return value.item()
+    return value
+
+
+def _clean_layer(raw: dict) -> dict:
+    """Normalize one layer dict from JSON (accepts missing keys)."""
+    return {
+        "name": str(raw.get("name", "Layer")),
+        "type": str(raw.get("type", "sand")).lower(),
+        "top": _f(raw.get("top"), 0.0),
+        "bottom": _f(raw.get("bottom"), 5.0),
+        "gamma": _f(raw.get("gamma"), 18.0),
+        "strength": raw.get("strength"),   # phi / Cu / UCS depending on type
+        "coef": raw.get("coef"),           # Nq / alpha / Nc depending on type
+        "es": _f(raw.get("es"), 25000.0),
+        "alpha_rock": raw.get("alpha_rock"),
+        "rqd": raw.get("rqd"),
+    }
+
+
+def validate(payload: dict):
+    """Server-side validation mirroring app.py v2.4 checks. Returns (errors, warnings)."""
+    errors, warnings = [], []
+    g = payload.get("geometry", {})
+    dia = _f(g.get("dia"), 500.0)
+    length = _f(g.get("length"), 10.2)
+    p_v = _f(payload.get("loads", {}).get("vertical"), 1000.0)
+    p_t = _f(payload.get("loads", {}).get("tension"), 0.0)
+    fcu = _f(payload.get("settings", {}).get("fcu"), 40.0)
+    fy = _f(payload.get("settings", {}).get("fy"), 460.0)
+    fos = _f(payload.get("settings", {}).get("fos_geotech"), 2.5)
+    nh = _f(payload.get("settings", {}).get("nh"), 5.0)
+
+    if dia <= 0:
+        errors.append("Diameter must be > 0")
+    elif dia < 300 or dia > 3000:
+        warnings.append("Diameter outside typical range (300-3000 mm)")
+    if length <= 0:
+        errors.append("Pile length must be > 0")
+    elif length < 3:
+        warnings.append("Pile length is very short (< 3 m)")
+    if p_v < 0:
+        errors.append("Vertical load cannot be negative")
+    elif p_v == 0:
+        warnings.append("Vertical load is zero - capacities will show FoS as N/A")
+    if p_t < 0:
+        errors.append("Tension (uplift) load cannot be negative")
+    if fcu <= 0:
+        errors.append("Concrete grade fcu must be > 0")
+    elif fcu < 20 or fcu > 100:
+        warnings.append("Concrete grade outside common range (20-100 MPa)")
+    if fy <= 0:
+        errors.append("Steel grade fy must be > 0")
+    if fos <= 0:
+        errors.append("Geotech FoS must be > 0")
+    if nh <= 0:
+        errors.append("Subgrade modulus nh must be > 0")
+
+    layers = payload.get("layers", [])
+    if not layers:
+        errors.append("No soil layers defined")
+    else:
+        for i, raw in enumerate(layers):
+            lyr = _clean_layer(raw)
+            label = f"Layer '{lyr['name']}' #{i + 1}"
+            if lyr["bottom"] <= lyr["top"]:
+                errors.append(f"{label}: Bottom depth must be > Top depth")
+            if lyr["top"] < 0 or lyr["bottom"] < 0:
+                errors.append(
+                    f"{label}: Top/Bottom Depth must be positive depths measured "
+                    "DOWNWARD from ground surface (0 at surface, increasing with depth)"
+                )
+            if lyr["gamma"] <= 0:
+                warnings.append(f"{label}: unit weight gamma <= 0")
+    return errors, warnings
+
+
+# ----------------------------------------------------- input construction ----
+def build_layers(payload: dict):
+    """Build SoilLayer objects exactly like app.py (lines ~656-727 of v2.7)."""
+    settings = payload.get("settings", {})
+    socket_mode = bool(settings.get("socket_mode", True))
+    quc_unit = settings.get("quc_unit", "MPa")
+    rm_key = str(settings.get("rock_method", "rosenberg")).lower()
+    rock_m = ROCK_METHOD_MAP.get(rm_key, RockMethod.ROSENBERG_JOURNEAUX)
+
+    layers = []
+    first_rock_found = False
+    for raw in payload.get("layers", []):
+        r = _clean_layer(raw)
+        stype = TYPE_MAP.get(r["type"], SoilType.SAND)
+
+        # Socket mode: ignore skin friction on every layer above the first rock
+        ignore_friction = False
+        if socket_mode:
+            if stype == SoilType.ROCK:
+                first_rock_found = True
+            if not first_rock_found:
+                ignore_friction = True
+
+        # RQD normalization (0-1 internally; /100 when given as percent)
+        rqd_raw = r["rqd"]
+        if rqd_raw is None:
+            rqd_final = 0.5
+        else:
+            try:
+                rqd_val = float(rqd_raw)
+                rqd_final = rqd_val / 100.0 if rqd_val > 1.0 else rqd_val
+            except (TypeError, ValueError):
+                rqd_final = 0.5
+
+        # Rock UCS: user units -> internal kg/cm2 (default 10 kg/cm2 ~ 1 MPa)
+        if stype == SoilType.ROCK and r["strength"] is not None:
+            quc_val = _ucs_to_internal(_f(r["strength"], 10.0), quc_unit)
+        else:
+            quc_val = 10.0
+
+        # Sand: Ks from phi (same formula as app)
+        if stype == SoilType.SAND:
+            phi_val = _f(r["strength"], 30.0) if r["strength"] is not None else 30.0
+            ks_val = max(0.3, min(1.0, 1.0 - math.sin(math.radians(phi_val))))
+        else:
+            ks_val = 1.0
+
+        layer = SoilLayer(
+            name=r["name"],
+            soil_type=stype,
+            depth_top=r["top"],
+            depth_bottom=r["bottom"],
+            gamma=r["gamma"],
+            phi=_f(r["strength"], 30.0) if stype == SoilType.SAND and r["strength"] is not None else 30.0,
+            Cu=_f(r["strength"], 50.0) if stype == SoilType.CLAY and r["strength"] is not None else 50.0,
+            quc=quc_val,
+            Es=r["es"],
+            rock_reduction_factor=_f(r["alpha_rock"], 0.4) if r["alpha_rock"] is not None else 0.4,
+            RQD=rqd_final,
+            ignore_skin_friction=ignore_friction,
+            Nq=_f(r["coef"], 100.0) if stype == SoilType.SAND and r["coef"] is not None else 100.0,
+            alpha=_f(r["coef"], 0.5) if stype == SoilType.CLAY and r["coef"] is not None else 0.5,
+            Nc=_f(r["coef"], 9.0) if stype != SoilType.SAND and r["coef"] is not None else 9.0,
+            Ks=ks_val,
+            rock_method=rock_m,
+        )
+        layers.append(layer)
+    return layers
+
+
+def build_core_objects(payload: dict):
+    """Build PileGeometry / Loads / DesignOptions exactly like app.py v2.6/v2.7."""
+    g = payload.get("geometry", {})
+    s = payload.get("settings", {})
+    ld = payload.get("loads", {})
+
+    dia = _f(g.get("dia"), 500.0)
+    length = _f(g.get("length"), 10.2)
+    cut_off = _f(g.get("cut_off"), -1.0)
+    ground = _f(g.get("ground"), 0.0)
+    gwt = _f(g.get("gwt"), -3.0)
+    cover = _f(g.get("cover"), 75.0)
+
+    pile = PileGeometry(
+        diameter=dia,
+        pile_length=length,
+        cut_off_level=cut_off,
+        ground_level=ground,
+        gwt_level=gwt,
+        cover=cover,
+    )
+    loads = Loads(
+        working_vertical=_f(ld.get("vertical"), 1000.0),
+        working_tension=_f(ld.get("tension"), 0.0),
+        horizontal=_f(ld.get("horizontal"), 0.0),
+    )
+
+    fcu = _f(s.get("fcu"), 40.0)
+    fy = _f(s.get("fy"), 460.0)
+
+    quc_toe_override = None
+    toe_raw = _f(s.get("quc_toe"), 0.0)
+    if toe_raw > 0:
+        quc_toe_override = _ucs_to_internal(toe_raw, s.get("quc_unit", "MPa"))
+
+    options = DesignOptions(
+        fcu=fcu,
+        fy=fy,
+        E_concrete=get_concrete_modulus(fcu),
+        fos_geotech=_f(s.get("fos_geotech"), 2.5),
+        nh=_f(s.get("nh"), 5.0),
+        quc_toe_override=quc_toe_override,
+    )
+    return pile, loads, options, dia, fcu, fy
+
+
+# ------------------------------------------------------------- geo actions ----
+def _translate_segments(segments):
+    out = []
+    for seg in segments:
+        d = dict(seg)
+        d["Type"] = SOIL_TYPE_EN.get(d.get("Type", ""), d.get("Type", ""))
+        out.append(d)
+    return out
+
+
+def action_calculate(payload: dict):
+    layers = build_layers(payload)
+    pile, loads, options, dia, fcu, fy = build_core_objects(payload)
+    geo = calculate_layered_bearing(layers, pile, loads, options)
+
+    reinf = payload.get("reinf", {})
+    bar_dia = int(_f(reinf.get("bar_dia"), 16))
+    bar_num = int(_f(reinf.get("num_bars"), 6))
+    stirrup_dia = int(_f(reinf.get("stirrup_dia"), 8))
+    stirrup_sp = int(_f(reinf.get("stirrup_sp"), 150))
+
+    Ac = math.pi * dia ** 2 / 4.0
+    Asc = reinforcement_area(bar_dia, bar_num)
+    fc, fa, conc_ok = concrete_stress_check(Ac, loads.working_vertical, fcu)
+    N_ult = ultimate_axial_capacity(Ac, Asc, fcu, fy)
+
+    # Lateral: simplified Reese-Matlock (the app's default method) -> Mmax
+    try:
+        T_val, Zmax, curve, Mmax = moment_and_distribution(pile, loads, options)
+        lateral = {
+            "method": "Simplified (Reese-Matlock)",
+            "T_char": _py(T_val),
+            "Zmax": _py(Zmax),
+            "Mmax": _py(Mmax),
+            "curve": [[float(c[0]), float(c[1]), float(c[2]), float(c[3])] for c in curve],
+        }
+    except Exception as exc:  # lateral is auxiliary - never block axial results
+        lateral = {"method": "unavailable", "Mmax": 0.0, "curve": [], "error": str(exc)}
+        Mmax = 0.0
+
+    rho_min_ui = _f(payload.get("settings", {}).get("rho_min"), 0.4)
+    rho_prov, rho_req, rho_ok = min_reinforcement_check(
+        Ac, Asc, dia, loads.working_vertical, Mmax, fcu, fy, rho_min_code=rho_min_ui
+    )
+    req_t_fos = options.fos_geotech * 1.5
+    as_uplift = tension_reinforcement_check(loads.working_tension, fy, fos_tension=2.0)
+    sp, sp_limit, sp_ok = stirrup_spacing_check(dia, bar_dia, stirrup_sp)
+    N_pts, M_pts = generate_interaction_diagram(dia, fcu, fy, bar_num, bar_dia, pile.cover)
+
+    toe_note = geo.get("ToeNote", "")
+    for ar, en in ROCK_METHOD_EN.items():
+        toe_note = toe_note.replace(ar, en)
+
+    fos_req = options.fos_geotech
+    return {
+        "ok": True,
+        "action": "calculate",
+        "engine": ENGINE_VERSION,
+        "web": WEB_VERSION,
+        "geotech": {
+            "Qs": geo["Qs"],
+            "Qb": geo["Qb"],
+            "Qu": geo["Qu"],
+            "Qall": geo["Qall"],
+            "Qu_tens": geo["Qu_tens"],
+            "Qall_tens": geo["Qall_tens"],
+            "FoS": geo["FoS"],
+            "FoS_required": fos_req,
+            "FoS_pass": geo["FoS"] >= fos_req,
+            "FoS_tension": geo["FoS_tension"],
+            "required_tension_fos": req_t_fos,
+            "settlement_mm": geo["Settlement"],
+            "settlement_s1": geo["Settlement_s1"],
+            "settlement_s2": geo["Settlement_s2"],
+            "settlement_s3": geo["Settlement_s3"],
+            "L_eff": geo["L_eff"],
+            "As_eff": geo["As_eff"],
+            "avg_Es_friction": geo["avg_Es"],
+            "Es_tip": geo["Es_tip"],
+            "segments": _translate_segments(geo["Segments"]),
+            "toe_note": toe_note,
+        },
+        "structural": {
+            "Ac_mm2": Ac,
+            "Asc_mm2": Asc,
+            "rho_prov_pct": rho_prov,
+            "rho_req_pct": rho_req,
+            "rho_ok": bool(rho_ok),
+            "working_stress_mpa": fc,
+            "allowable_stress_mpa": fa,
+            "concrete_stress_ok": bool(conc_ok),
+            "N_ult_kn": N_ult,
+            "N_safe_kn": N_ult / 1.5,
+            "utilization_vs_safe": loads.working_vertical / (N_ult / 1.5) if N_ult > 0 else None,
+            "Mmax_knm": _py(Mmax),
+            "as_uplift_req_mm2": as_uplift,
+            "uplift_ok": Asc >= as_uplift if as_uplift > 0 else True,
+            "stirrup": {"spacing_mm": sp, "limit_mm": sp_limit, "ok": bool(sp_ok)},
+            "nm_diagram": {"N": [_py(x) for x in N_pts], "M": [_py(x) for x in M_pts]},
+        },
+        "lateral": lateral,
+    }
+
+
+def action_length_study(payload: dict):
+    """Replicates app.py length_study_table (v2.7) with raw numbers (no formatting)."""
+    if _f(payload.get("loads", {}).get("vertical"), 0.0) <= 0:
+        raise ValueError("Enter a working vertical load > 0 to run the length optimization study.")
+
+    layers = build_layers(payload)
+    pile, loads, options, dia, fcu, fy = build_core_objects(payload)
+
+    max_extra, step = 3.0, 0.5
+    pile_top = abs(pile.cut_off_level - pile.ground_level)
+    rock_top = None
+    for layer in layers:
+        if layer.soil_type == SoilType.ROCK and layer.depth_bottom > pile_top + 1e-9:
+            rock_top = max(layer.depth_top, pile_top)
+            break
+
+    L_now = float(pile.pile_length)
+    L_lo = max(L_now - max_extra, 1.0)
+    if rock_top is not None:
+        L_lo = max(L_lo, rock_top + 0.5)
+    L_hi = L_now + max_extra
+
+    lengths = []
+    n = 0
+    while True:
+        L = round(L_lo + n * step, 2)
+        if L > L_hi + 1e-9:
+            break
+        lengths.append(L)
+        n += 1
+    if all(abs(L - L_now) > 1e-9 for L in lengths):
+        lengths.append(round(L_now, 2))
+        lengths.sort()
+
+    rows = []
+    prev = None
+    min_pass = None
+    fos_now = None
+    for L in lengths:
+        p = PileGeometry(
+            diameter=pile.diameter, pile_length=L,
+            cut_off_level=pile.cut_off_level,
+            ground_level=pile.ground_level, gwt_level=pile.gwt_level,
+        )
+        r = calculate_layered_bearing(layers, p, loads, options)
+        fos = float(r["FoS"])
+        ok = fos >= options.fos_geotech
+        is_current = abs(L - L_now) < 1e-9
+        if is_current:
+            fos_now = fos
+        if ok and min_pass is None:
+            if prev is not None and prev[1] < options.fos_geotech < fos:
+                min_pass = prev[0] + (options.fos_geotech - prev[1]) * (L - prev[0]) / (fos - prev[1])
+            else:
+                min_pass = L
+        rows.append({
+            "length_m": round(L, 2),
+            "socket_m": round(max(L - rock_top, 0.0), 2) if rock_top is not None else None,
+            "Qs": r["Qs"],
+            "Qb": r["Qb"],
+            "Qu": r["Qu"],
+            "FoS": round(fos, 3),
+            "status": "PASS" if ok else "FAIL",
+            "FoS_tension": round(float(r["FoS_tension"]), 2),
+            "is_current": is_current,
+        })
+        prev = (L, fos)
+
+    socket_min = ""
+    if min_pass is not None and rock_top is not None:
+        socket_min = f" (socket ~{min_pass - rock_top:.2f} m)"
+    if min_pass is None:
+        note = (
+            f"No length in the scanned range {L_lo:.1f}-{L_hi:.1f} m achieves the required "
+            f"FoS >= {options.fos_geotech:.2f}. Deepen the socket, verify the ground data, or "
+            f"justify a lower required FoS (BS 8004:1986 works with 2.0-3.0; 2.0 is acceptable "
+            f"with load tests or well-known ground, as the Excel methodology did)."
+        )
+    elif min_pass <= L_lo + 1e-9:
+        note = (
+            f"All scanned lengths ({L_lo:.1f}-{L_hi:.1f} m) achieve FoS >= "
+            f"{options.fos_geotech:.2f}; minimum within the scanned range <= "
+            f"{min_pass:.2f} m{socket_min}."
+        )
+    else:
+        cur = ""
+        if fos_now is not None:
+            cur = (
+                f" Current design {L_now:.2f} m gives FoS = {fos_now:.3f} "
+                f"({'PASS' if fos_now >= options.fos_geotech else 'FAIL'})."
+            )
+        note = (
+            f"Minimum pile length for FoS >= {options.fos_geotech:.2f} = {min_pass:.2f} m"
+            f"{socket_min}.{cur}"
+        )
+
+    return {
+        "ok": True,
+        "action": "length_study",
+        "engine": ENGINE_VERSION,
+        "web": WEB_VERSION,
+        "rows": rows,
+        "min_length_m": round(min_pass, 2) if min_pass is not None else None,
+        "min_socket_m": round(min_pass - rock_top, 2) if (min_pass is not None and rock_top is not None) else None,
+        "fos_current": round(fos_now, 3) if fos_now is not None else None,
+        "scan_range": {"from": round(L_lo, 2), "to": round(L_hi, 2)},
+        "required_fos": options.fos_geotech,
+        "note": note,
+    }
+
+
+# ---------------------------------------------------------------- routing ----
+ACTIONS = {
+    "calculate": action_calculate,
+    "length_study": action_length_study,
+}
+
+
+def dispatch(action: str, payload: dict):
+    if action not in ACTIONS:
+        raise ValueError(f"Unknown action '{action}'. Supported: {sorted(ACTIONS)}")
+    return ACTIONS[action](payload)
+
+
+app = FastAPI(title="Pile Design Suite API", version=WEB_VERSION)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.get("/")
+@app.get("/api")
+@app.get("/api/index")
+@app.get("/health")
+def health():
+    return {"ok": True, "service": "Pile Design Suite API", "web": WEB_VERSION, "engine": ENGINE_VERSION}
+
+
+@app.post("/")
+@app.post("/api")
+@app.post("/api/index")
+@app.post("/{path:path}")
+async def entry(path: str = "", request: Request = None):
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"ok": False, "error": "Request body must be valid JSON"})
+
+    action = body.get("action", "calculate")
+    payload = body.get("payload", {}) or {}
+
+    errors, warnings = validate(payload)
+    if errors:
+        return JSONResponse(status_code=400, content={
+            "ok": False,
+            "error": "Input validation failed",
+            "validation": {"errors": errors, "warnings": warnings},
+        })
+
+    try:
+        result = dispatch(action, payload)
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"ok": False, "error": str(exc), "validation": {"warnings": warnings}})
+    except Exception as exc:  # noqa: BLE001 - surfaced to client + Vercel logs
+        import traceback
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"ok": False, "error": f"Engine failure: {exc}"})
+
+    result["warnings"] = warnings
+    return JSONResponse(content=result)

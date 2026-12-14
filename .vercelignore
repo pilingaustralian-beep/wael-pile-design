@@ -1,0 +1,11 @@
+__pycache__
+*.pyc
+*.pyo
+.git
+docs
+scripts
+upload
+download
+*.xls
+*.xlsx
+.env

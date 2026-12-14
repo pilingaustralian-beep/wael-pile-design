@@ -1,0 +1,495 @@
+/* Pile Design Suite v3.0 - frontend logic
+   Calls the FastAPI bridge (/api/index) which drives the UNCHANGED v2.7 engine.
+   Golden sample = verified Excel methodology case:
+   O600 x 8.0 m, shaft UCS 1500 kPa, toe UCS 1590 kPa -> Qu 3606.4 kN, FoS 2.004. */
+"use strict";
+
+const KN_PER_TON = 9.80665;
+const API_BASE = new URLSearchParams(location.search).get("api") || "";
+
+const $ = (id) => document.getElementById(id);
+const num = (id) => {
+  const v = parseFloat($(id).value);
+  return isFinite(v) ? v : 0;
+};
+const txt = (id) => $(id).value.trim();
+
+/* ---------------------------------------------------------------- state ---- */
+let layers = [];
+let lastResult = null;
+let lastStudy = null;
+
+const TYPE_EN = { sand: "Sand", clay: "Clay", rock: "Rock" };
+/* The Streamlit app stores the soil type in Arabic; project JSON files keep
+   those values so files stay interchangeable between both frontends. */
+const TYPE_TO_FILE = { sand: "رمل", clay: "طين", rock: "صخر" };
+const TYPE_FROM_FILE = { "رمل": "sand", "طين": "clay", "صخر": "rock",
+                         sand: "sand", clay: "clay", rock: "rock" };
+const METHOD_TO_FILE = { adhesion: "Simple Adhesion (α)", williams: "Williams & Pells",
+                         rosenberg: "Rosenberg & Journeaux" };
+const METHOD_FROM_FILE = { "Simple Adhesion (α)": "adhesion", "Williams & Pells": "williams",
+                           "Rosenberg & Journeaux": "rosenberg" };
+
+/* -------------------------------------------------------------- helpers ---- */
+function fmtForce(kn, decimals = 1) {
+  const mode = $("set-force-unit").value;
+  if (mode === "kN") return fmt(kn, decimals) + " kN";
+  if (mode === "both") return fmt(kn / KN_PER_TON, decimals) + " t (" + fmt(kn, 0) + " kN)";
+  return fmt(kn / KN_PER_TON, decimals) + " t";
+}
+function fmt(v, d = 1) {
+  return v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+}
+function badge(pass) {
+  return `<span class="${pass ? "pass" : "fail"}">${pass ? "PASS" : "FAIL"}</span>`;
+}
+
+/* -------------------------------------------------------- layers table ---- */
+function blankLayer(type = "clay") {
+  const base = { name: "Layer", type, top: 0, bottom: 5, gamma: 18, strength: 60,
+                 coef: 0.65, es: 18000, alpha_rock: null, rqd: null };
+  if (type === "sand") Object.assign(base, { gamma: 17, strength: 30, coef: 50, es: 15000 });
+  if (type === "rock") Object.assign(base, { gamma: 24, strength: 5, coef: 30, es: 200000, alpha_rock: 0.4, rqd: 0.9 });
+  return base;
+}
+
+function renderLayers() {
+  const body = $("layers-body");
+  body.innerHTML = "";
+  layers.forEach((lyr, i) => {
+    const tr = document.createElement("tr");
+    const numCell = (key, step) =>
+      `<input type="number" step="${step}" value="${lyr[key] ?? ""}" data-i="${i}" data-k="${key}">`;
+    tr.innerHTML = `
+      <td class="name-cell"><input type="text" value="${lyr.name}" data-i="${i}" data-k="name"></td>
+      <td><select data-i="${i}" data-k="type">
+        ${Object.keys(TYPE_EN).map(t => `<option value="${t}" ${t === lyr.type ? "selected" : ""}>${TYPE_EN[t]}</option>`).join("")}
+      </select></td>
+      <td>${numCell("top", "0.1")}</td><td>${numCell("bottom", "0.1")}</td>
+      <td>${numCell("gamma", "0.5")}</td><td>${numCell("strength", "0.1")}</td>
+      <td>${numCell("coef", "0.05")}</td><td>${numCell("es", "1000")}</td>
+      <td>${numCell("alpha_rock", "0.05")}</td><td>${numCell("rqd", "0.05")}</td>
+      <td><button class="del" type="button" data-del="${i}" title="Remove layer">×</button></td>`;
+    body.appendChild(tr);
+  });
+  body.querySelectorAll("input, select").forEach(el => {
+    el.addEventListener("change", () => {
+      const i = +el.dataset.i, k = el.dataset.k;
+      let v = el.value;
+      if (k !== "name") v = v === "" ? null : parseFloat(v);
+      layers[i][k] = k === "name" ? el.value : v;
+      if (k === "type") { renderLayers(); }
+    });
+  });
+  body.querySelectorAll(".del").forEach(el => {
+    el.addEventListener("click", () => { layers.splice(+el.dataset.del, 1); renderLayers(); });
+  });
+}
+
+/* ------------------------------------------------------------- payload ---- */
+function collectPayload() {
+  return {
+    project: { name: txt("proj-name"), job_number: txt("proj-job") },
+    geometry: { dia: num("geo-dia"), length: num("geo-length"), cut_off: num("geo-cutoff"),
+                ground: num("geo-ground"), gwt: num("geo-gwt"), cover: num("geo-cover") },
+    loads: { vertical: num("load-vertical"), tension: num("load-tension"), horizontal: num("load-horizontal") },
+    reinf: { bar_dia: num("reinf-bar-dia"), num_bars: num("reinf-num"),
+             stirrup_dia: num("reinf-stirrup-dia"), stirrup_sp: num("reinf-stirrup-sp") },
+    settings: { fcu: num("conc-fcu"), fy: num("conc-fy"), fos_geotech: num("set-fos"),
+                nh: num("set-nh"), rho_min: num("set-rho"), socket_mode: $("set-socket").checked,
+                quc_unit: $("set-quc-unit").value, quc_toe: num("set-quc-toe"),
+                rock_method: $("set-rock-method").value },
+    layers: layers.map(l => ({ ...l })),
+  };
+}
+
+function applyPayload(p) {
+  $("proj-name").value = p.project?.name ?? "";
+  $("proj-job").value = p.project?.job_number ?? "";
+  const g = p.geometry || {};
+  $("geo-dia").value = g.dia ?? 600; $("geo-length").value = g.length ?? 8;
+  $("geo-cutoff").value = g.cut_off ?? 0; $("geo-ground").value = g.ground ?? 0;
+  $("geo-gwt").value = g.gwt ?? -1.9; $("geo-cover").value = g.cover ?? 75;
+  const ld = p.loads || {};
+  $("load-vertical").value = ld.vertical ?? 0; $("load-tension").value = ld.tension ?? 0;
+  $("load-horizontal").value = ld.horizontal ?? 0;
+  const r = p.reinf || {};
+  $("reinf-bar-dia").value = r.bar_dia ?? 16; $("reinf-num").value = r.num_bars ?? 12;
+  $("reinf-stirrup-dia").value = r.stirrup_dia ?? 8; $("reinf-stirrup-sp").value = r.stirrup_sp ?? 150;
+  const s = p.settings || {};
+  $("set-fos").value = s.fos_geotech ?? 2.5; $("set-nh").value = s.nh ?? 5;
+  $("set-rho").value = s.rho_min ?? 0.8; $("set-socket").checked = !!s.socket_mode;
+  $("set-quc-unit").value = s.quc_unit ?? "MPa"; $("set-quc-toe").value = s.quc_toe ?? 0;
+  $("set-rock-method").value = s.rock_method ?? "rosenberg";
+  layers = (p.layers || []).map(l => ({ ...l }));
+  renderLayers();
+}
+
+/* ------------------------------------------------- sample / import / export ---- */
+const SAMPLE = {
+  project: { name: "Excel Reference - Pile 600x8m", job_number: "J-2026-001" },
+  geometry: { dia: 600, length: 8.0, cut_off: 0, ground: 0, gwt: -1.9, cover: 75 },
+  loads: { vertical: 1800, tension: 294, horizontal: 0 },
+  reinf: { bar_dia: 16, num_bars: 12, stirrup_dia: 8, stirrup_sp: 150 },
+  settings: { fcu: 40, fy: 460, fos_geotech: 2.5, nh: 5, rho_min: 0.8, socket_mode: true,
+              quc_unit: "MPa", quc_toe: 1.59, rock_method: "adhesion" },
+  layers: [
+    { name: "Sandy Fill", type: "sand", top: 0, bottom: 2, gamma: 17, strength: 28, coef: 50, es: 15000, alpha_rock: null, rqd: null },
+    { name: "Firm Clay", type: "clay", top: 2, bottom: 5.2, gamma: 18, strength: 60, coef: 0.65, es: 18000, alpha_rock: null, rqd: null },
+    { name: "Weak Rock (Socket)", type: "rock", top: 5.2, bottom: 12, gamma: 24, strength: 1.5, coef: 30, es: 200000, alpha_rock: 0.2, rqd: 0.9 },
+  ],
+};
+
+function exportProject() {
+  const p = collectPayload();
+  const doc = {
+    project: { name: p.project.name, job_no: p.project.job_number, owner: "", consultant: "", contractor: "" },
+    geometry: { dia: p.geometry.dia, length: p.geometry.length, cut_off: p.geometry.cut_off,
+                ground_lvl: p.geometry.ground, gwt: p.geometry.gwt },
+    loads: { p_vertical: p.loads.vertical, p_tension: p.loads.tension, p_horizontal: p.loads.horizontal,
+             allowable_deflection: 25, fcu: p.settings.fcu, fy: p.settings.fy },
+    reinf: { bar_dia: p.reinf.bar_dia, bar_num: p.reinf.num_bars,
+             stirrup_dia: p.reinf.stirrup_dia, stirrup_sp: p.reinf.stirrup_sp },
+    settings: { socket_mode: p.settings.socket_mode, fos_geotech: p.settings.fos_geotech,
+                nh: p.settings.nh, rho_min: p.settings.rho_min, quc_unit: p.settings.quc_unit,
+                rock_method_ui: METHOD_TO_FILE[p.settings.rock_method] || "Rosenberg & Journeaux",
+                quc_toe: p.settings.quc_toe, force_unit: "طن (t)" },
+    layers: p.layers.map(l => ({ Name: l.name, Type: TYPE_TO_FILE[l.type] || "رمل",
+      "Top Depth": l.top, "Bottom Depth": l.bottom, Gamma: l.gamma,
+      "Phi/Cu/quc": l.strength, "Nq/Alpha/Nc": l.coef, Es: l.es,
+      alpha_rock: l.alpha_rock, RQD: l.rqd })),
+  };
+  const blob = new Blob([JSON.stringify(doc, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = (p.project.name || "pile-project").replace(/[^\w\-]+/g, "_") + ".json";
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+function importProject(file) {
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const d = JSON.parse(reader.result);
+      applyPayload({
+        project: { name: d.project?.name, job_number: d.project?.job_no },
+        geometry: { dia: d.geometry?.dia, length: d.geometry?.length, cut_off: d.geometry?.cut_off,
+                    ground: d.geometry?.ground_lvl, gwt: d.geometry?.gwt, cover: 75 },
+        loads: { vertical: d.loads?.p_vertical, tension: d.loads?.p_tension, horizontal: d.loads?.p_horizontal },
+        reinf: { bar_dia: d.reinf?.bar_dia, num_bars: d.reinf?.bar_num,
+                 stirrup_dia: d.reinf?.stirrup_dia, stirrup_sp: d.reinf?.stirrup_sp },
+        settings: { fcu: d.loads?.fcu, fy: d.loads?.fy, fos_geotech: d.settings?.fos_geotech,
+                    nh: d.settings?.nh, rho_min: d.settings?.rho_min, socket_mode: d.settings?.socket_mode,
+                    quc_unit: d.settings?.quc_unit, quc_toe: d.settings?.quc_toe,
+                    rock_method: METHOD_FROM_FILE[d.settings?.rock_method_ui] || "rosenberg" },
+        layers: (d.layers || []).map(l => ({ name: l.Name, type: TYPE_FROM_FILE[l.Type] || "sand",
+          top: l["Top Depth"], bottom: l["Bottom Depth"], gamma: l.Gamma,
+          strength: l["Phi/Cu/quc"], coef: l["Nq/Alpha/Nc"], es: l.Es,
+          alpha_rock: l.alpha_rock ?? null, rqd: l.RQD ?? null })),
+      });
+      setStatusNote("Project imported: " + (d.project?.name || file.name));
+    } catch (err) {
+      alert("Invalid project file: " + err.message);
+    }
+  };
+  reader.readAsText(file);
+}
+
+/* ------------------------------------------------------------------ API ---- */
+async function callApi(action) {
+  const res = await fetch(API_BASE + "/api/index", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action, payload: collectPayload() }),
+  });
+  const data = await res.json();
+  if (!res.ok || data.ok === false) {
+    const msgs = data.validation?.errors || [data.error || "Request failed"];
+    throw new Error(msgs.join(" • "));
+  }
+  return data;
+}
+
+async function runCalculate() {
+  const btn = $("btn-calculate");
+  btn.disabled = true; btn.innerHTML = `<span class="spin"></span> Calculating…`;
+  try {
+    const data = await callApi("calculate");
+    lastResult = data;
+    renderResults(data);
+  } catch (err) { showError(err.message); }
+  btn.disabled = false; btn.textContent = "Calculate";
+}
+
+async function runStudy() {
+  const btn = $("btn-study");
+  btn.disabled = true; btn.innerHTML = `<span class="spin"></span> Scanning lengths…`;
+  try {
+    const data = await callApi("length_study");
+    lastStudy = data;
+    if (!lastResult) $("results-area").hidden = false, $("placeholder").hidden = true;
+    renderStudy(data);
+  } catch (err) { showError(err.message); }
+  btn.disabled = false; btn.textContent = "Length study";
+}
+
+function showError(msg) {
+  $("placeholder").hidden = true;
+  const area = $("results-area");
+  area.hidden = false;
+  let box = area.querySelector(".error-box");
+  if (!box) { box = document.createElement("div"); box.className = "error-box"; area.prepend(box); }
+  box.textContent = "⚠ " + msg;
+}
+
+/* ---------------------------------------------------------- rendering ---- */
+function renderResults(d) {
+  $("placeholder").hidden = true;
+  document.querySelectorAll(".error-box").forEach(e => e.remove());
+  $("results-area").hidden = false;
+  const g = d.geotech, st = d.structural;
+
+  // banner
+  const pass = g.FoS_pass;
+  $("status-banner").className = "banner " + (pass ? "pass" : "fail");
+  $("status-banner").innerHTML = pass
+    ? `✓ DESIGN PASSES — FoS ${g.FoS.toFixed(3)} ≥ required ${g.FoS_required.toFixed(2)}
+       <span class="sub">Allowable working load ${fmtForce(g.Qall, 1)} vs applied ${fmtForce(num("load-vertical"), 1)}</span>`
+    : `✗ DESIGN FAILS — FoS ${g.FoS.toFixed(3)} < required ${g.FoS_required.toFixed(2)}
+       <span class="sub">Increase length or diameter, or justify a lower FoS (BS 8004: 2.0 acceptable with load tests)</span>`;
+
+  // KPIs
+  const fosKpi = $("kpi-fos");
+  fosKpi.textContent = g.FoS.toFixed(3);
+  fosKpi.parentElement.className = "kpi " + (pass ? "good" : "bad");
+  $("kpi-fos-sub").textContent = `required ≥ ${g.FoS_required.toFixed(2)} · ${pass ? "Safe" : "Unsafe"}`;
+  $("kpi-qall").textContent = fmtForce(g.Qall, 1);
+  $("kpi-qu").textContent = fmtForce(g.Qu, 1);
+  $("kpi-qu-sub").textContent = `Qs ${fmtForce(g.Qs, 1)} + Qb ${fmtForce(g.Qb, 1)}`;
+  $("kpi-settle").textContent = g.settlement_mm.toFixed(1) + " mm";
+  const tfo = $("kpi-tfos");
+  tfo.textContent = g.FoS_tension.toFixed(2);
+  tfo.parentElement.className = "kpi " + (g.FoS_tension >= g.required_tension_fos ? "good" : "bad");
+  $("kpi-tfos-sub").textContent = `required ≥ ${g.required_tension_fos.toFixed(2)}`;
+  $("kpi-qallt").textContent = fmtForce(g.Qall_tens, 1);
+
+  // segments table
+  const tbody = $("segments-body");
+  tbody.innerHTML = "";
+  g.segments.forEach(seg => {
+    tbody.insertAdjacentHTML("beforeend", `
+      <tr><td>${seg["Layer"]}</td><td>${seg["Type"]}</td>
+      <td class="num">${seg["L (m)"]}</td><td class="num">${seg["Area (m²)"]}</td>
+      <td>${seg["Formula"]}</td><td class="num">${fmt(seg["Qs (kN)"], 1)}</td></tr>`);
+  });
+  tbody.insertAdjacentHTML("beforeend", `
+    <tr><td colspan="5"><b>Ultimate Qu = Qs + Qb</b></td><td class="num"><b>${fmt(g.Qu, 1)}</b></td></tr>`);
+  $("toe-note").textContent = g.toe_note;
+
+  renderStructural(d);
+  drawCharts(d);
+  drawProfile();
+  drawSection();
+}
+
+function renderStructural(d) {
+  const s = d.structural, g = d.geotech;
+  const rows = [
+    ["Concrete working stress", `${s.working_stress_mpa.toFixed(2)} MPa / allowable ${s.allowable_stress_mpa.toFixed(2)} MPa`, s.concrete_stress_ok],
+    ["Axial capacity N (BS 8110: 0.4fcu·Ac + 0.75fy·Asc)", `N_ult = ${fmt(s.N_ult_kn, 0)} kN · N_safe = ${fmt(s.N_safe_kn, 0)} kN (FoS 1.5)`, null],
+    ["Utilization vs safe axial capacity", `${fmt(100 * (s.utilization_vs_safe ?? 0), 0)} % of N_safe`, (s.utilization_vs_safe ?? 2) <= 1],
+    ["Min reinforcement ratio", `ρ provided ${s.rho_prov_pct.toFixed(2)} % · required ${s.rho_req_pct.toFixed(2)} %`, s.rho_ok],
+    ["Uplift steel As_req (FoS 2.0, 0.85fy)", `${fmt(s.as_uplift_req_mm2, 0)} mm² required · provided ${fmt(s.Asc_mm2, 0)} mm²`, s.uplift_ok],
+    ["Stirrups", `spacing ${s.stirrup.spacing_mm} mm · limit ${s.stirrup.limit_mm} mm`, s.stirrup.ok],
+    ["Max moment (lateral, Reese–Matlock)", `Mmax = ${fmt(s.Mmax_knm, 1)} kN·m`, null],
+    ["Working load vs allowable (geotech)", `${fmtForce(g.Qall === 0 ? 0 : num("load-vertical"), 1)} applied vs ${fmtForce(g.Qall, 1)} allowable`, g.FoS_pass],
+  ];
+  $("structural-table").innerHTML = `<table class="data-table"><tbody>` + rows.map(r =>
+    `<tr><td style="width:44%">${r[0]}</td><td>${r[1]}</td><td style="width:12%">${r[2] === null ? "—" : badge(r[2])}</td></tr>`
+  ).join("") + `</tbody></table>`;
+}
+
+/* ------------------------------------------------------------- charts ---- */
+const PLOT_FONT = { family: "Inter, sans-serif", size: 11.5, color: "#475569" };
+const PLOT_LAYOUT = {
+  paper_bgcolor: "#ffffff", plot_bgcolor: "#ffffff",
+  font: PLOT_FONT, margin: { l: 56, r: 24, t: 30, b: 42 },
+  xaxis: { gridcolor: "#eef2f8", zerolinecolor: "#eef2f8" },
+  yaxis: { gridcolor: "#eef2f8", zerolinecolor: "#eef2f8" },
+};
+
+function renderStudy(d) {
+  $("study-note").textContent = d.note;
+  const rows = d.rows;
+  const tbl = `<table class="data-table"><thead><tr>
+      <th>Length (m)</th><th>Socket (m)</th><th>Qs</th><th>Qb</th><th>Qu</th>
+      <th>FoS</th><th>Status (req ≥ ${d.required_fos.toFixed(2)})</th><th>Tension FoS</th></tr></thead><tbody>` +
+    rows.map(r => `<tr class="${r.is_current ? "current-row" : ""}">
+      <td class="num">${r.length_m.toFixed(2)}${r.is_current ? " ← current" : ""}</td>
+      <td class="num">${r.socket_m === null ? "—" : r.socket_m.toFixed(2)}</td>
+      <td class="num">${fmtForce(r.Qs, 0)}</td><td class="num">${fmtForce(r.Qb, 0)}</td>
+      <td class="num">${fmtForce(r.Qu, 0)}</td><td class="num">${r.FoS.toFixed(3)}</td>
+      <td>${badge(r.status === "PASS")}</td><td class="num">${r.FoS_tension.toFixed(2)}</td></tr>`).join("") +
+    `</tbody></table>`;
+  $("study-table").innerHTML = tbl;
+
+  if (!window.Plotly) return;
+  const xs = rows.map(r => r.length_m);
+  const traces = [
+    { x: xs, y: rows.map(r => r.FoS), mode: "lines+markers", name: "FoS vs length",
+      line: { color: "#2563eb", width: 2.5 }, marker: { size: 7 } },
+    { x: [d.scan_range.from, d.scan_range.to], y: [d.required_fos, d.required_fos],
+      mode: "lines", name: `required ≥ ${d.required_fos.toFixed(2)}`,
+      line: { color: "#dc2626", width: 2, dash: "dash" } },
+  ];
+  if (d.min_length_m) {
+    traces.push({ x: [d.min_length_m, d.min_length_m], y: [0, Math.max(...rows.map(r => r.FoS)) * 1.12],
+      mode: "lines", name: `min length ≈ ${d.min_length_m.toFixed(2)} m`,
+      line: { color: "#16a34a", width: 2, dash: "dot" } });
+  }
+  Plotly.react("study-chart", traces, { ...PLOT_LAYOUT,
+    xaxis: { ...PLOT_LAYOUT.xaxis, title: { text: "Pile length (m)" } },
+    yaxis: { ...PLOT_LAYOUT.yaxis, title: { text: "Factor of Safety" } },
+    legend: { orientation: "h", y: -0.28 } }, { responsive: true });
+}
+
+function drawCharts(d) {
+  const g = d.geotech, st = d.structural;
+  if (!window.Plotly) return;
+
+  // Qu contribution
+  Plotly.react("contrib-chart", [
+    { x: ["Qs (skin friction)", "Qb (end bearing)"], y: [g.Qs, g.Qb], type: "bar",
+      marker: { color: ["#4f8cff", "#22c1a4"] }, text: [fmtForce(g.Qs, 0), fmtForce(g.Qb, 0)],
+      textposition: "outside", hoverinfo: "y" },
+  ], { ...PLOT_LAYOUT, height: 300,
+      yaxis: { ...PLOT_LAYOUT.yaxis, title: { text: "Capacity (kN)" },
+               range: [0, Math.max(g.Qs, g.Qb) * 1.18] },
+      xaxis: { ...PLOT_LAYOUT.xaxis }, bargap: 0.45 }, { responsive: true });
+
+  // N-M interaction
+  const nm = st.nm_diagram;
+  Plotly.react("nm-chart", [
+    { x: nm.M, y: nm.N, mode: "lines", name: "Capacity envelope",
+      line: { color: "#dc2626", width: 2, dash: "dash" }, fill: "tozeroy",
+      fillcolor: "rgba(220,38,38,.05)" },
+    { x: [st.Mmax_knm], y: [num("load-vertical")], mode: "markers", name: "Design point",
+      marker: { size: 12, color: "#2563eb" } },
+  ], { ...PLOT_LAYOUT, height: 320,
+      xaxis: { ...PLOT_LAYOUT.xaxis, title: { text: "Moment M (kN·m)" } },
+      yaxis: { ...PLOT_LAYOUT.yaxis, title: { text: "Axial load N (kN)" } },
+      legend: { orientation: "h", y: -0.25 } }, { responsive: true });
+
+  // moment + shear vs depth
+  if (d.lateral?.curve?.length) {
+    const z = d.lateral.curve.map(c => c[0]);
+    Plotly.react("moment-chart", [
+      { x: d.lateral.curve.map(c => c[1]), y: z, mode: "lines", name: "Moment (kN·m)",
+        line: { color: "#dc2626", width: 2.5 } },
+      { x: d.lateral.curve.map(c => c[3]), y: z, mode: "lines", name: "Shear (kN)", yaxis: "y2",
+        line: { color: "#2563eb", width: 2, dash: "dot" } },
+    ], { ...PLOT_LAYOUT, height: 340,
+        xaxis: { ...PLOT_LAYOUT.xaxis, title: { text: "Value" } },
+        yaxis: { ...PLOT_LAYOUT.yaxis, title: { text: "Depth (m)", autorange: "reversed" } },
+        yaxis2: { overlaying: "y", side: "right", showgrid: false, title: { text: "Shear (kN)" } },
+        legend: { orientation: "h", y: -0.25 } }, { responsive: true });
+  }
+}
+
+/* --------------------------------------------------------------- SVGs ---- */
+const FILL = { sand: "#f7ecd4", clay: "#ecd9c1", rock: "#d8dbe6" };
+
+function drawProfile() {
+  const dia = num("geo-dia"), L = num("geo-length"), cut = num("geo-cutoff"),
+        ground = num("geo-ground"), gwt = num("geo-gwt");
+  const pileTop = cut - ground;          // elevation (negative = below surface)
+  const toe = pileTop - L;
+  const maxDepth = Math.max(...layers.map(l => l.bottom), -toe) ;
+  const topElev = Math.min(0, pileTop);
+  const span = maxDepth - topElev;
+  const W = 400, ppm = Math.max(14, Math.min(26, 560 / span));
+  const H = span * ppm + 46;
+  const colX = 92, colW = 170, py = (elev) => 30 + (elev - topElev) * ppm;
+  const pileW = Math.min(46, 26 + dia / 40);
+  const pcx = colX + colW / 2;
+
+  let svg = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg">`;
+  layers.forEach(l => {
+    const y1 = py(-l.top), y2 = py(-l.bottom);
+    svg += `<rect x="${colX}" y="${y1}" width="${colW}" height="${y2 - y1}" fill="${FILL[l.type] || "#eee"}" stroke="#c9d2e3"/>`;
+    svg += `<text x="${colX + 6}" y="${Math.min(y2 - 4, y1 + 13)}" font-size="10.5" fill="#475569">${l.name}</text>`;
+  });
+  // depth ticks
+  const step = maxDepth > 30 ? 5 : maxDepth > 14 ? 2 : 1;
+  for (let dpt = 0; dpt <= maxDepth; dpt += step) {
+    const y = py(-dpt);
+    svg += `<line x1="${colX + colW}" y1="${y}" x2="${colX + colW + 6}" y2="${y}" stroke="#94a3b8"/>`;
+    svg += `<text x="${colX + colW + 9}" y="${y + 3.5}" font-size="10" fill="#64748b">${dpt} m</text>`;
+  }
+  // pile shaft (from cut-off elevation down to toe)
+  const rockTop = layers.find(l => l.type === "rock");
+  const shaftY1 = py(pileTop), shaftY2 = py(toe);
+  svg += `<rect x="${pcx - pileW / 2}" y="${shaftY1}" width="${pileW}" height="${shaftY2 - shaftY1}" fill="#64748b" stroke="#334155"/>`;
+  if (rockTop) {
+    const sockY1 = Math.max(shaftY1, py(-Math.max(rockTop.top, -pileTop)));
+    svg += `<rect x="${pcx - pileW / 2}" y="${sockY1}" width="${pileW}" height="${shaftY2 - sockY1}" fill="#334155" opacity="0.85"/>`;
+    svg += `<text x="${pcx + pileW / 2 + 6}" y="${(sockY1 + shaftY2) / 2}" font-size="10" fill="#334155">socket</text>`;
+  }
+  // ground line + cut-off + GWT
+  svg += `<line x1="20" y1="${py(0)}" x2="${colX + colW}" y2="${py(0)}" stroke="#334155" stroke-width="1.6"/>`;
+  svg += `<text x="20" y="${py(0) - 4}" font-size="10" fill="#334155">GL</text>`;
+  if (pileTop < -0.001) {
+    svg += `<line x1="${pcx - pileW / 2 - 8}" y1="${shaftY1}" x2="${pcx + pileW / 2 + 8}" y2="${shaftY1}" stroke="#dc2626" stroke-width="1.6"/>`;
+    svg += `<text x="${pcx + pileW / 2 + 10}" y="${shaftY1 + 3}" font-size="10" fill="#dc2626">cut-off</text>`;
+  }
+  const gwtDepth = -(gwt - ground);
+  if (gwtDepth > 0 && gwtDepth < maxDepth) {
+    const y = py(-gwtDepth);
+    svg += `<line x1="${colX}" y1="${y}" x2="${colX + colW}" y2="${y}" stroke="#2563eb" stroke-dasharray="5 3"/>`;
+    svg += `<text x="${colX + colW / 2 - 30}" y="${y - 4}" font-size="10" fill="#2563eb">GWT</text>`;
+  }
+  svg += `<text x="${pcx}" y="${shaftY2 + 14}" font-size="10.5" fill="#334155" text-anchor="middle">Ø${dia} × ${L.toFixed(1)} m</text>`;
+  $("svg-profile").innerHTML = svg + "</svg>";
+}
+
+function drawSection() {
+  const dia = num("geo-dia"), cover = num("geo-cover"), nB = num("reinf-num"),
+        barD = num("reinf-bar-dia"), stirD = num("reinf-stirrup-dia");
+  const S = 320, cx = S / 2, cy = S / 2, pxPerMm = 220 / dia;
+  const rStir = (dia / 2 - cover - stirD / 2) * pxPerMm;
+  const rBar = (dia / 2 - cover - stirD - barD / 2 - 4) * pxPerMm;
+  let svg = `<svg viewBox="0 0 ${S} ${S}" width="${S}" height="${S}" xmlns="http://www.w3.org/2000/svg">`;
+  svg += `<circle cx="${cx}" cy="${cy}" r="${110}" fill="#f1f5f9" stroke="#334155" stroke-width="2"/>`;
+  svg += `<circle cx="${cx}" cy="${cy}" r="${(dia / 2 - cover) * pxPerMm}" fill="none" stroke="#cbd5e1" stroke-dasharray="4 3"/>`;
+  svg += `<circle cx="${cx}" cy="${cy}" r="${rStir}" fill="none" stroke="#b45309" stroke-width="2"/>`;
+  for (let i = 0; i < nB; i++) {
+    const a = (2 * Math.PI * i) / nB - Math.PI / 2;
+    const bx = cx + rBar * Math.cos(a), by = cy + rBar * Math.sin(a);
+    svg += `<circle cx="${bx}" cy="${by}" r="${(barD / 2) * pxPerMm}" fill="#2563eb" stroke="#1d4ed8"/>`;
+  }
+  svg += `<text x="${cx}" y="${cy - 8}" font-size="13" font-weight="700" fill="#334155" text-anchor="middle">Ø${dia} mm</text>`;
+  svg += `<text x="${cx}" y="${cy + 10}" font-size="11" fill="#475569" text-anchor="middle">${nB} × Ø${barD} mm</text>`;
+  svg += `<text x="${cx}" y="${cy + 26}" font-size="10.5" fill="#64748b" text-anchor="middle">Ø${stirD} @ ${num("reinf-stirrup-sp")} mm · cover ${cover} mm</text>`;
+  $("svg-section").innerHTML = svg + "</svg>";
+}
+
+function setStatusNote(msg) {
+  $("placeholder").hidden = true;
+  const area = $("results-area");
+  if (area.hidden) { area.hidden = false; }
+  let box = document.querySelector(".error-box");
+  if (!box) { box = document.createElement("div"); box.className = "error-box"; area.prepend(box); box.style.background = "var(--green-soft)"; box.style.color = "var(--green)"; box.style.borderColor = "#bfe6cc"; }
+  box.textContent = "✓ " + msg;
+}
+
+/* ---------------------------------------------------------------- init ---- */
+$("btn-add-layer").addEventListener("click", () => { layers.push(blankLayer()); renderLayers(); });
+$("btn-sample").addEventListener("click", () => applyPayload(SAMPLE));
+$("btn-export").addEventListener("click", exportProject);
+$("btn-import").addEventListener("click", () => $("file-import").click());
+$("file-import").addEventListener("change", (e) => { if (e.target.files[0]) importProject(e.target.files[0]); });
+$("btn-calculate").addEventListener("click", runCalculate);
+$("btn-study").addEventListener("click", runStudy);
+
+applyPayload(SAMPLE);
