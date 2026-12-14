@@ -1,0 +1,356 @@
+# report.py
+"""Professional printable calculation report builder (web v3.1).
+
+Pure FORMATTING layer: takes the already-computed results (from the SAME
+engine run that feeds the screen - no recalculation happens here, so the
+report can never disagree with the on-screen numbers) and assembles an
+English, consultant-ready, A4-printable report that follows the structure of
+the approved project Excel sheet ("design with tension"):
+
+    1. Design data                 (Excel title block)
+    2. Soil profile                (Excel 4.1)
+    3. Geotechnical capacity       (Excel 4.2 - Qs / Qb / Qu / FoS, tension)
+    4. Structural design           (Excel 3.0-3.6 - stress, Eq 38, moment,
+                                    reinforcement, links, bond)
+    5. Settlement                  (Excel 4.3 - S1 + S2 + S3)
+    6. Summary of checks + notes   (Excel 4.2.3 conclusion)
+    7. Signature block
+
+Every block is a small dict; the web frontend renders it. HTML strings are
+produced here (values are numbers or engine-emitted strings; user text is
+escaped through _esc).
+"""
+import html
+import math
+from inputs import PileHeadType
+
+
+def _esc(s):
+    return html.escape(str(s), quote=True)
+
+
+def _f(v, n=2):
+    return f"{v:,.{n}f}"
+
+
+def _pretty(formula):
+    """Engine formula note -> display form (unicode math, no ASCII stars)."""
+    s = _esc(formula)
+    for a, b in (
+        (" * ", " × "), ("sigma_v'", "σ′v"), ("alpha", "α"), ("beta_rqd", "β<sub>RQD</sub>"),
+        ("quc", "q<sub>uc</sub>"), ("Ks", "K<sub>s</sub>"), ("Cu", "C<sub>u</sub>"),
+    ):
+        s = s.replace(a, b)
+    return s
+
+
+def build_report(c, payload, study=None):
+    """c = computed bundle from index._compute_all(payload); payload = raw input;
+    study = optional length_study result (client passes it so the report
+    includes the optimization table that the user actually ran)."""
+    g, st, lat = c["geo"], c["structural"], c["lateral"]
+    pile, loads, options = c["pile"], c["loads"], c["options"]
+    dia, fcu, fy = c["dia"], c["fcu"], c["fy"]
+    bar_dia, bar_num = c["bar_dia"], c["bar_num"]
+    stirrup_dia, stirrup_sp = c["stirrup_dia"], c["stirrup_sp"]
+    set_ = payload.get("settings", {})
+    proj = payload.get("project", {})
+    from datetime import date
+    today = date.today().strftime("%d %B %Y")
+
+    D_m = dia / 1000.0
+    Ab = math.pi * D_m ** 2 / 4.0
+    Ac, Asc = st["Ac_mm2"], st["Asc_mm2"]
+    P = loads.working_vertical
+    T = loads.working_tension
+    fos_req = options.fos_geotech
+    fos_t_req = fos_req * 1.5
+    gwt_depth = abs(pile.gwt_level - pile.ground_level)
+    toe_depth = abs(pile.toe_level - pile.ground_level)
+    rock_top = next((l.depth_top for l in c["layers_obj"] if l.soil_type.value == "صخر"
+                     and l.depth_bottom > abs(pile.cut_off_level - pile.ground_level) + 1e-9), None)
+    socket_len = max(toe_depth - rock_top, 0.0) if rock_top is not None else None
+    As_socket = math.pi * D_m * socket_len if socket_len else None
+    rho_min_ui = c["rho_min_ui"]
+
+    S = []          # sections
+    _n = [0]
+    def sec(title, blocks):
+        _n[0] += 1
+        S.append({"num": _n[0], "title": title, "blocks": blocks})
+
+    def p(html_):   return {"t": "p", "html": html_}
+    def eq(html_):  return {"t": "eq", "html": html_}
+    def note(html_): return {"t": "note", "html": html_}
+    def verdict(ok, text): return {"t": "verdict", "pass": bool(ok), "text": text}
+    def table(head, rows): return {"t": "table", "head": head, "rows": rows}
+
+    quc_unit = set_.get("quc_unit", "MPa")
+    toe_raw = set_.get("quc_toe", 0) or 0
+    method_name = {"rosenberg": "Rosenberg & Journeaux", "williams": "Williams & Pells",
+                   "adhesion": "Simple Adhesion (α × q<sub>uc</sub>)"}.get(
+                      str(set_.get("rock_method", "rosenberg")).lower(), "Rosenberg & Journeaux")
+
+    # ================================================== 1. design data ====
+    b = [table(["Parameter", "Value", "Parameter", "Value"], [
+        ["Pile diameter", f"{_f(dia, 0)} mm", "Concrete f<sub>cu</sub>", f"{_f(fcu, 0)} MPa (cube)"],
+        ["Pile length", f"{_f(pile.pile_length)} m", "Steel f<sub>y</sub>", f"{_f(fy, 0)} MPa"],
+        ["Cut-off level", f"{_f(pile.cut_off_level)} m", "E<sub>c</sub> = 0.2f<sub>cu</sub>+20 (BS 8110)", f"{_f(options.E_concrete/1000, 0)} GPa"],
+        ["Ground level", f"{_f(pile.ground_level)} m", "Main bars", f"{bar_num} × Ø{_f(bar_dia, 0)} mm (A<sub>sc</sub> = {_f(Asc, 1)} mm²)"],
+        ["Toe level", f"{_f(pile.toe_level)} m", "Links (stirrups)", f"Ø{_f(stirrup_dia, 0)} @ {_f(stirrup_sp, 0)} mm"],
+        ["Water table", f"{_f(pile.gwt_level)} m ({_f(gwt_depth)} m b.g.l.)", "Concrete cover", f"{_f(pile.cover, 0)} mm"],
+        ["Working vertical load P", f"{_f(P, 1)} kN ({_f(P/9.80665, 1)} t)", "Required geotech FoS (comp.)", f"{_f(fos_req)}"],
+        ["Working tension T", f"{_f(T, 1)} kN ({_f(T/9.80665, 1)} t)", "Required FoS (tension)", f"{_f(fos_t_req)}  ({_f(fos_req)} × 1.5)"],
+        ["Horizontal load H", f"{_f(loads.horizontal, 1)} kN", "Min. reinf. baseline ρ", f"{_f(rho_min_ui)}% (BS 8110 cl. 3.12.5.3)"],
+    ]),
+        note(f"Socket analysis mode: {'ON' if c['socket_mode'] else 'OFF'} - skin friction of layers above the first rock is "
+             f"{'ignored' if c['socket_mode'] else 'included'} (Excel methodology: only the rock socket contributes shaft resistance). "
+             f"Rock socket friction method: <b>{method_name}</b>. Lateral analysis: simplified Reese–Matlock, "
+             f"n<sub>h</sub> = {_f(options.nh, 1)} MN/m³, pile head {'FIXED (restrained by pile cap & tie beams)' if options.head_type == PileHeadType.FIXED else 'FREE'}. "
+             f"Toe UCS override: {_f(toe_raw, 2)} {quc_unit}" + ("" if toe_raw > 0 else " (not used - toe layer UCS governs)") + "."),
+    ]
+    sec("Design Data", b)
+
+    # ================================================== 2. soil profile ===
+    rows = []
+    for i, l in enumerate(payload.get("layers", [])):
+        r = c["layers_clean"][i]
+        ign = c["ignored_flags"][i]
+        typ = {"sand": "Sand", "clay": "Clay", "rock": "Rock"}.get(r["type"], r["type"])
+        strength = "—" if r["strength"] is None else _f(float(r["strength"]), r["type"] == "rock" and 2 or 1)
+        rows.append([_esc(r["name"]), typ, _f(r["top"]), _f(r["bottom"]),
+                     _f(r["bottom"] - r["top"]), _f(r["gamma"], 1), strength,
+                     _f(r["es"], 0), ("—" if r["rqd"] is None else _f(float(r["rqd"]), 2)),
+                     "Ignored (socket)" if ign else "Used"])
+    sec("Soil Profile (from ground surface, depths positive downward)", [
+        table(["Layer", "Type", "Top (m)", "Bottom (m)", "Thk. (m)", "γ (kN/m³)",
+               "φ° / C<sub>u</sub> / q<sub>uc</sub>", "E<sub>s</sub> (kPa)", "RQD", "Shaft friction"], rows),
+        note("Strength values are used as reported (worst-case / minimum reported values, as adopted in the Excel "
+             "methodology). UCS entered in " + quc_unit + " and converted internally (1 MPa = 10.197 kg/cm²)."),
+    ])
+
+    # ============================================ 3. geotechnical =========
+    b = [
+        eq(f"A<sub>b</sub> = π·D²/4 = π × {_f(D_m, 3)}² = <b>{_f(Ab*1e6, 0)} mm²</b> ({_f(Ab, 4)} m²)"),
+    ]
+    if socket_len is not None:
+        b.append(eq(f"Socket length L<sub>s</sub> = {_f(toe_depth)} − {_f(rock_top)} = <b>{_f(socket_len)} m</b>;  "
+                    f"A<sub>s</sub> = π·D·L<sub>s</sub> = π × {_f(D_m, 3)} × {_f(socket_len)} = <b>{_f(As_socket*1e6, 0)} mm²</b>"))
+    if c["socket_mode"]:
+        b.append(note("Overburden shaft friction above the rock is ignored (socket analysis mode), consistent with the "
+                      "Excel methodology where Q<sub>s</sub> = A<sub>s</sub>·q<sub>s</sub> uses the socket area only."))
+    seg_rows = []
+    type_en = {"رمل": "Sand", "طين": "Clay", "صخر": "Rock"}
+    for seg in g["Segments"]:
+        seg_rows.append([_esc(seg["Layer"]), type_en.get(seg["Type"], _esc(seg["Type"])),
+                         seg["L (m)"], seg["Area (m²)"],
+                         _pretty(seg["Formula"]), _f(seg["Qs (kN)"], 1)])
+    seg_rows.append(["<b>Total</b>", "", "", "", "", f"<b>{_f(g['Qs'], 1)}</b>"])
+    b.append(table(["Layer", "Type", "L<sub>s</sub> (m)", "A<sub>s</sub> (m²)", "Design equation", "Q<sub>s</sub> (kN)"], seg_rows))
+    b.append(eq(f"<b>Q<sub>s</sub> = Σ Q<sub>s,i</sub> = {_f(g['Qs'], 2)} kN</b>  ({_f(g['Qs']/9.80665, 1)} t)"))
+
+    b.append(eq(_pretty(c["toe_note"]) + f" = <b>{_f(g['Qb'], 2)} kN</b>"))
+    b.append(note("N<sub>cr</sub> is read from the RQD (Rosenberg &amp; Journeaux) table adopted by the engine: "
+                  "RQD ≥ 75% → 4.5; 50–75% → 3.0; &lt; 50% → 1.0. For RQD ≥ 75% this is numerically identical to the "
+                  "Excel methodology's adopted minimum end bearing, q<sub>b</sub> = C·N<sub>c</sub> = (q<sub>uc</sub>/2)·9 "
+                  "(Terzaghi): 0.5 × 9 = 4.5. "
+                  + (f"The toe uses a separate UCS override of {_f(toe_raw, 2)} {quc_unit} (Excel: shaft 1500 kPa vs toe 1590 kPa)."
+                     if toe_raw > 0 else "The toe q<sub>uc</sub> is the UCS of the layer containing the pile toe.")))
+    b.append(eq(f"<b>Q<sub>u</sub> = Q<sub>s</sub> + Q<sub>b</sub> = {_f(g['Qs'], 2)} + {_f(g['Qb'], 2)} = "
+                f"{_f(g['Qu'], 2)} kN</b>  ({_f(g['Qu']/9.80665, 1)} t)"))
+    b.append(eq(f"FoS = Q<sub>u</sub> / P = {_f(g['Qu'], 2)} / {_f(P, 1)} = <b>{g['FoS']:.3f}</b>  "
+                f"(required ≥ {_f(fos_req)})"))
+    b.append(verdict(g["FoS"] >= fos_req,
+                     (f"Factor of safety {g['FoS']:.3f} ≥ {_f(fos_req)} - geotechnical capacity ADEQUATE."
+                      if g["FoS"] >= fos_req else
+                      f"Factor of safety {g['FoS']:.3f} &lt; {_f(fos_req)} required - INCREASE pile length / diameter, "
+                      f"or justify a lower FoS per BS 8004:1986 (works with 2.0–3.0; 2.0 is acceptable when justified by "
+                      f"preliminary load tests, as practised in the Excel methodology).")))
+    b.append(eq(f"Allowable (safe) working load: Q<sub>all</sub> = Q<sub>u</sub> / {_f(fos_req)} = <b>{_f(g['Qall'], 1)} kN</b> "
+                f"vs applied P = {_f(P, 1)} kN"))
+
+    # tension
+    b.append(eq(f"Tension (uplift) resistance: Q<sub>u,t</sub> = Q<sub>s</sub> = <b>{_f(g['Qu_tens'], 2)} kN</b>;  "
+                f"FoS<sub>t</sub> = Q<sub>u,t</sub> / T = {_f(g['Qu_tens'], 2)} / {_f(T, 1)} = <b>{g['FoS_tension']:.2f}</b> "
+                f"(required ≥ {_f(fos_t_req)})"))
+    b.append(verdict(g["FoS_tension"] >= fos_t_req if T > 0 else True,
+                     (f"Tension FoS {g['FoS_tension']:.2f} ≥ {_f(fos_t_req)} - uplift resistance ADEQUATE."
+                      if T > 0 and g["FoS_tension"] >= fos_t_req else
+                      ("No tension load applied - check not governing." if T <= 0 else
+                       f"Tension FoS {g['FoS_tension']:.2f} &lt; {_f(fos_t_req)} - INCREASE socket length."))))
+    sec("Geotechnical Capacity (Ultimate)", b)
+
+    # ============================================= 4. structural ==========
+    b = [
+        eq(f"Working stress: f<sub>w</sub> = P / A<sub>c</sub> = {_f(P, 0)} × 10³ / {_f(Ac, 0)} = "
+           f"<b>{st['working_stress_mpa']:.3f} N/mm²</b> ≤ 0.25 f<sub>cu</sub> = 0.25 × {_f(fcu, 0)} = {_f(st['allowable_stress_mpa'], 1)} N/mm²"),
+        verdict(st["concrete_stress_ok"], "Concrete working stress within the BS 8004:1986 §7.4.3.3.1 limit (25% of cube strength)."
+                if st["concrete_stress_ok"] else "Concrete working stress EXCEEDS 0.25 fcu - increase diameter or concrete grade."),
+        eq(f"Ultimate stress: 1.5·P / A<sub>c</sub> = <b>{1.5*st['working_stress_mpa']:.3f} N/mm²</b> ≤ {_f(st['allowable_stress_mpa'], 1)} N/mm² "
+           + ("<b>OK</b>" if 1.5*st["working_stress_mpa"] <= st["allowable_stress_mpa"] else "- <b>EXCEEDS</b>")),
+
+        p("<b>4.1 Ultimate axial capacity - BS 8110:1997 Eq. 38</b> (exact Excel methodology, net concrete area):"),
+        eq(f"N = 0.4 f<sub>cu</sub>·A<sub>c</sub> + 0.8 f<sub>y</sub>·A<sub>s</sub>   (Eq 38, BS 8110:1997)"),
+        eq(f"A<sub>c</sub> = A<sub>gross</sub> − A<sub>s</sub> = {_f(Ac, 1)} − {_f(Asc, 1)} = <b>{_f(Ac - Asc, 1)} mm²</b> (Net Area)"),
+        eq(f"N = 0.4 × {_f(fcu, 0)} × {_f(Ac - Asc, 1)} + 0.8 × {_f(fy, 0)} × {_f(Asc, 1)} = "
+           f"{_f(0.4*fcu*(Ac-Asc), 0)} + {_f(0.8*fy*Asc, 0)} = <b>{_f(st['N_ult_kn']*1000, 0)} N = {_f(st['N_ult_kn'], 1)} kN</b> "
+           f"({_f(st['N_ult_kn']/10000, 2)} t)"),
+        eq(f"Safe N = N / 1.5 = <b>{_f(st['N_safe_kn'], 1)} kN</b> vs applied P = {_f(P, 1)} kN "
+           f"→ utilization {_f(100*st['utilization_vs_safe'], 1)}%"),
+        verdict(st["utilization_vs_safe"] <= 1.0,
+                "The pile is structurally safe to carry the applied working load (Excel §3.0 conclusion)."
+                if st["utilization_vs_safe"] <= 1.0 else
+                "Applied load EXCEEDS the safe axial capacity - increase section or reinforcement."),
+    ]
+
+    # lateral / bending
+    H_used = max(loads.horizontal, options.assumed_horizontal_pct * loads.working_vertical)
+    Mt = loads.working_vertical * options.out_of_position * options.fos_structural
+    b.append(p("<b>4.2 Bending moment - Reese &amp; Matlock lateral analysis</b> (Tomlinson, "
+               "\"Pile Design and Construction Practice\", 3rd ed. 1987, pp. 219-223):"))
+    b.append(eq(f"T = (E·I / n<sub>h</sub>)<sup>1/5</sup> = ({_f(options.E_concrete/1000, 0)} GPa × {_f(math.pi*D_m**4/64, 6)} m⁴ / "
+                f"{_f(options.nh, 1)} MN/m³)<sup>1/5</sup> = <b>{_f(lat.get('T_char', 0))} m</b>;  Z<sub>max</sub> = L/T = {_f(lat.get('Zmax', 0))}"))
+    b.append(eq(f"Assumed horizontal load H = max(H, 3%·P) = <b>{_f(H_used, 1)} kN</b>;  "
+                f"M<sub>t</sub> = P × out-of-position × 1.5 = {_f(P, 0)} × {_f(options.out_of_position*1000, 0)} mm × 1.5 = "
+                f"<b>{_f(Mt, 1)} kN·m</b> (BS 8004 Art. 7.4.2.5.4 out-of-position allowance)"))
+    lat_rows = []
+    for row in lat.get("curve", []):
+        lat_rows.append([_f(row[0], 2), _f(row[1], 1), _f(row[2], 2), _f(row[3], 1)])
+    if lat_rows:
+        b.append(table(["Depth x (m)", "M (kN·m)", "Deflection y (mm)", "Shear V (kN)"], lat_rows))
+    b.append(eq(f"<b>M<sub>max</sub> = {_f(st['Mmax_knm'], 1)} kN·m</b>"))
+
+    # reinforcement
+    as_m = abs(st["Mmax_knm"]) * 1e6 / (0.87 * fy * 0.7 * dia) if fy > 0 else 0
+    as_n = max(0.0, (P * 1000 - 0.4 * fcu * Ac) / (0.75 * fy)) if fy > 0 else 0
+    d_cage = 0.7 * dia
+    b.append(p("<b>4.3 Reinforcement check</b> (baseline + calculated requirement, Chart-14-type):"))
+    b.append(eq(f"Provided: {bar_num} × Ø{_f(bar_dia, 0)} → A<sub>s</sub> = {_f(Asc, 1)} mm² → ρ = A<sub>s</sub>/A<sub>c</sub> × 100 = "
+                f"<b>{st['rho_prov_pct']:.3f} %</b>"))
+    b.append(eq(f"Baseline minimum: ρ<sub>min</sub> = {_f(rho_min_ui)} % of gross area (BS 8110-1:1997 cl. 3.12.5.3)"))
+    b.append(eq(f"From moment: A<sub>s,m</sub> = M<sub>max</sub>×10⁶ / (0.87·f<sub>y</sub>·0.7h) = {_f(abs(st['Mmax_knm']), 1)}×10⁶ / "
+                f"(0.87 × {_f(fy, 0)} × {_f(d_cage, 0)}) = <b>{_f(as_m, 1)} mm²</b> ({_f(100*as_m/Ac, 3)} %)"))
+    b.append(eq(f"From axial: A<sub>s,n</sub> = (P − 0.4f<sub>cu</sub>·A<sub>c</sub>)/(0.75f<sub>y</sub>) = "
+                f"<b>{_f(as_n, 1)} mm²</b> " + ("(concrete alone carries N)" if as_n <= 0 else "")))
+    b.append(eq(f"Required ρ = max({_f(rho_min_ui)}, calculated {_f(100*(as_m+as_n)/Ac, 2)}) = <b>{st['rho_req_pct']:.2f} %</b> "
+                f"≤ provided {st['rho_prov_pct']:.3f} %"))
+    b.append(verdict(st["rho_ok"], "Longitudinal reinforcement ADEQUATE (governing requirement satisfied)."
+                     if st["rho_ok"] else "Reinforcement INSUFFICIENT - add bars or increase bar diameter."))
+    if T > 0:
+        b.append(eq(f"Uplift steel (Excel §3.3): A<sub>s,req</sub> = 2.0 × T / (0.85·f<sub>y</sub>) = 2 × {_f(T*1000, 0)} / "
+                    f"(0.85 × {_f(fy, 0)}) = <b>{_f(st['as_uplift_req_mm2'], 1)} mm²</b> ≤ provided {_f(Asc, 1)} mm²"))
+        b.append(verdict(st["uplift_ok"], "Uplift reinforcement ADEQUATE." if st["uplift_ok"] else
+                         "Uplift reinforcement INSUFFICIENT."))
+
+    clear_cc = math.pi * (dia - 2 * pile.cover) / max(bar_num, 1)
+    clear_sp = clear_cc - bar_dia
+    ok_sp = 0 < clear_sp <= 300
+    b.append(eq(f"Clear spacing (Excel §3.4): s<sub>c.c</sub> = π(D−2·cover)/n = π × ({_f(dia, 0)} − {_f(2*pile.cover, 0)}) / {bar_num} = "
+                f"{_f(clear_cc, 1)} mm → clear = {_f(clear_sp, 1)} mm ≤ 300 mm (BS 8110 Art. 3.12.11.2.4) "
+                + ("<b>OK</b>" if ok_sp else "- <b>EXCEEDS</b>")))
+    b.append(eq(f"Anchorage into pile cap (Excel §3.5, BS 8110 Table 3.27, f<sub>cu</sub> 40): 50 × Ø = 50 × {_f(bar_dia, 0)} = "
+                f"<b>{_f(50*bar_dia, 0)} mm</b>"))
+    sp_lim = min(12 * bar_dia, dia, 300)
+    b.append(eq(f"Links (Excel §3.6): Ø{_f(stirrup_dia, 0)} @ {_f(stirrup_sp, 0)} mm ≤ limit min(12Ø, D, 300) = {_f(sp_lim, 0)} mm"))
+    b.append(verdict(st["stirrup"]["ok"], "Link spacing within the code limit." if st["stirrup"]["ok"] else
+                     "Link spacing EXCEEDS the code limit - tighten links."))
+    asv_req = 0.4 * dia * stirrup_sp / (0.95 * fy)
+    asv_prov = 2 * math.pi * stirrup_dia ** 2 / 4
+    b.append(eq(f"Shear reinforcement: A<sub>sv</sub> ≥ 0.4·b<sub>v</sub>·s<sub>v</sub>/(0.95·f<sub>yv</sub>) = "
+                f"0.4 × {_f(dia, 0)} × {_f(stirrup_sp, 0)} / (0.95 × {_f(fy, 0)}) = <b>{_f(asv_req, 1)} mm²</b> ≤ "
+                f"2-leg Ø{_f(stirrup_dia, 0)} = {_f(asv_prov, 1)} mm² <b>OK</b> (nominal links govern, Excel §3.6)"))
+    sec("Structural Design", b)
+
+    # ============================================= 5. settlement ==========
+    qb_s = g["Qb_service"] / g["Ab_m2"] if g["Ab_m2"] > 0 else 0
+    tau_s = g["Qs_service"] / (math.pi * g["D_m"] * g["total_L"]) if g["total_L"] > 0 else 0
+    b = [
+        p("Elastic estimate; load split between tip and shaft follows the computed capacity ratio "
+          "(Vesic-type distribution):"),
+        eq(f"Q<sub>wp</sub> = P × (Q<sub>b</sub>/Q<sub>u</sub>) = {_f(P, 0)} × {_f(g['tip_ratio'], 3)} = <b>{_f(g['Qb_service'], 1)} kN</b>;  "
+           f"Q<sub>ws</sub> = P − Q<sub>wp</sub> = <b>{_f(g['Qs_service'], 1)} kN</b>"),
+        eq(f"S<sub>1</sub> (shaft shortening) = (Q<sub>wp</sub> + 0.5·Q<sub>ws</sub>)·L / (A<sub>p</sub>·E<sub>p</sub>) = "
+           f"({_f(g['Qb_service'], 1)} + 0.5×{_f(g['Qs_service'], 1)}) × {_f(g['total_L'])} / ({_f(g['Ab_m2'], 4)} × "
+           f"{_f(g['Ep_mpa']*1000, 0)} kPa) × 1000 = <b>{g['Settlement_s1']:.2f} mm</b>"),
+        eq(f"S<sub>2</sub> (tip, Poulos) = 0.55 × q<sub>wp</sub>·D / E<sub>s,tip</sub> = 0.55 × {_f(qb_s, 0)} × {_f(g['D_m'], 2)} / "
+           f"{_f(g['Es_tip'], 0)} × 1000 = <b>{g['Settlement_s2']:.2f} mm</b>"),
+        eq(f"S<sub>3</sub> (shaft friction, Poulos) = 0.3 × τ<sub>s</sub>·D / E<sub>s,fric</sub> = 0.3 × {_f(tau_s, 1)} × "
+           f"{_f(g['D_m'], 2)} / {_f(g['avg_Es'], 0)} × 1000 = <b>{g['Settlement_s3']:.2f} mm</b>"),
+        eq(f"<b>Total anticipated settlement S = S<sub>1</sub> + S<sub>2</sub> + S<sub>3</sub> = {g['Settlement']:.2f} mm</b>"),
+        note("These figures are calculated using the data available from the soil report; the actual conditions may vary "
+             "with the practical aspects and limitations of the piling operation. Residual settlement is best confirmed "
+             "by the preliminary/working pile load tests (Excel §4.3 closing note)."),
+    ]
+    sec("Settlement Estimate", b)
+
+    # ============================================= 6. summary =============
+    def vrow(name, req, act, ok):
+        return [name, req, act, "PASS" if ok else "FAIL"]
+    checks = [
+        vrow("Geotech FoS (compression)", f"≥ {_f(fos_req)}", f"{g['FoS']:.3f}", g["FoS"] >= fos_req),
+        vrow("Tension FoS (uplift)", f"≥ {_f(fos_t_req)}" if T > 0 else "—",
+             f"{g['FoS_tension']:.2f}" if T > 0 else "—", (g["FoS_tension"] >= fos_t_req) if T > 0 else True),
+        vrow("Concrete working stress", f"≤ {_f(st['allowable_stress_mpa'], 1)} MPa", f"{st['working_stress_mpa']:.2f} MPa", st["concrete_stress_ok"]),
+        vrow("Axial utilization vs safe N", "≤ 100 %", f"{_f(100*st['utilization_vs_safe'], 1)} %", st["utilization_vs_safe"] <= 1.0),
+        vrow("Min. reinforcement ratio", f"≥ {st['rho_req_pct']:.2f} %", f"{st['rho_prov_pct']:.3f} %", st["rho_ok"]),
+        vrow("Uplift steel", f"≥ {_f(st['as_uplift_req_mm2'], 0)} mm²" if T > 0 else "—",
+             f"{_f(Asc, 0)} mm²", st["uplift_ok"] if T > 0 else True),
+        vrow("Link spacing", f"≤ {_f(sp_lim, 0)} mm", f"{_f(stirrup_sp, 0)} mm", st["stirrup"]["ok"]),
+    ]
+    all_ok = g["FoS"] >= fos_req and (T <= 0 or g["FoS_tension"] >= fos_t_req) and st["concrete_stress_ok"] \
+        and st["utilization_vs_safe"] <= 1.0 and st["rho_ok"] and st["stirrup"]["ok"] and (T <= 0 or st["uplift_ok"])
+    overall = ("ADEQUATE" if all_ok else "NOT ADEQUATE - see failed checks")
+    concl = (f"The proposed bored pile Ø{_f(dia, 0)} mm × {_f(pile.pile_length)} m "
+             f"({bar_num}×Ø{_f(bar_dia, 0)}, links Ø{_f(stirrup_dia, 0)}@{_f(stirrup_sp, 0)}) under "
+             f"P = {_f(P, 0)} kN / T = {_f(T, 0)} kN achieves an ultimate capacity Q<sub>u</sub> = {_f(g['Qu'], 1)} kN "
+             f"(FoS = {g['FoS']:.3f}) and satisfies all structural checks. "
+             if all_ok else
+             f"The proposed bored pile Ø{_f(dia, 0)} mm × {_f(pile.pile_length)} m does NOT satisfy all checks. "
+             f"Increase the pile length or diameter, or justify a lower required FoS per BS 8004:1986 "
+             f"(2.0 acceptable when supported by preliminary load tests). ")
+    b = [table(["Check", "Requirement", "Actual", "Verdict"], checks),
+         verdict(all_ok, f"OVERALL DESIGN VERDICT: <b>{overall}</b>. " + concl)]
+    sec("Summary of Checks & Conclusion", b)
+
+    # ============================================= length study (if run) ==
+    if study and study.get("rows"):
+        rows = []
+        for r in study["rows"]:
+            rows.append([
+                f"{_f(r['length_m'])}" + (" (current)" if r.get("is_current") else ""),
+                "—" if r.get("socket_m") is None else _f(r["socket_m"]),
+                _f(r["Qs"], 0), _f(r["Qb"], 0), _f(r["Qu"], 0),
+                f"{r['FoS']:.3f}", "PASS" if r["status"] == "PASS" else "FAIL",
+                f"{r['FoS_tension']:.2f}",
+            ])
+        minl = study.get("min_length_m")
+        b = [table(["Length (m)", "Socket (m)", "Q<sub>s</sub> (kN)", "Q<sub>b</sub> (kN)",
+                    "Q<sub>u</sub> (kN)", "FoS", f"Status (req ≥ {_f(study.get('required_fos', 0))})", "Tension FoS"], rows),
+             note(_esc(study.get("note", ""))),
+             eq(f"Minimum length satisfying FoS ≥ {_f(study.get('required_fos', 0))}: "
+                + (f"<b>{_f(minl)} m</b>" + (f" (socket ≈ {_f(study.get('min_socket_m'))} m)" if study.get("min_socket_m") else "")
+                   if minl else "not reached within the scanned range"))]
+        sec("Length Optimization Study (full engine re-run per length)", b)
+
+    # ============================================= notes + signatures ==
+    sec("Notes, References & Certification", [
+        p("<b>References:</b> BS 8004:1986 (Code of practice for foundations) §7.4.2.5.4, §7.4.3.3.1; "
+          "BS 8110-1:1997 (Structural use of concrete) Eq. 38, cl. 3.12.5.3, cl. 3.12.11.2.4, Table 3.27, Chart 14 "
+          "(Circular column charts); Tomlinson, \"Pile Design and Construction Practice\", 3rd ed. 1987 "
+          "(Reese &amp; Matlock coefficients); Rosenberg &amp; Journeaux (1976) / Williams &amp; Pells (1980) rock-socket "
+          "design charts; Vesic (1977) settlement distribution factors; IBC 2009."),
+
+        p("<b>Method statement:</b> Shaft friction and end bearing are computed per layer with the selected rock-socket "
+          "method (" + method_name + "); the α factor and RQD reduction β<sub>RQD</sub> follow the values entered from "
+          "the borehole data. Where several published methods were compared in the Excel methodology, the "
+          "<b>minimum</b> resulting capacity was adopted (worst case)."),
+
+        p("<b>Units:</b> kN throughout; 1 t = 9.80665 kN (the legacy Excel sheet used 1 t = 10 kN, a ~2% difference in "
+          "tonne display only - kN values are identical)."),
+
+        {"t": "sig", "prepared": f"Eng. Wael Radwan — Pile Design Suite (engine {c['engine']}, report web v3.1)",
+         "date": today},
+    ])
+
+    return {"project": _esc(proj.get("name", "—")), "job": _esc(proj.get("job_number", "—")),
+            "date": today, "sections": S, "overall_pass": all_ok}

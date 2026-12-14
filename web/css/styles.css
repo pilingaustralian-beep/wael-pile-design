@@ -208,3 +208,84 @@ input[type="number"] { font-family: var(--mono); font-weight: 500; }
   background: var(--red-soft); border: 1px solid #f2c1c1; color: var(--red);
   border-radius: 10px; padding: 12px 16px; font-size: 13px;
 }
+
+/* ---------- method guide (v3.1) ---------- */
+.guide { margin-top: 10px; border: 1px solid var(--line); border-radius: 10px; background: #fafff5; }
+.guide summary {
+  cursor: pointer; padding: 9px 12px; font-size: 12.5px; font-weight: 600; color: var(--accent);
+  user-select: none;
+}
+.guide summary:hover { background: var(--accent-soft); border-radius: 10px; }
+.guide-body { padding: 4px 14px 12px; font-size: 12.5px; color: #334; }
+.guide-body p { margin: 8px 0; }
+.guide-table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 12px; }
+.guide-table th, .guide-table td { border: 1px solid var(--line2); padding: 6px 8px; text-align: left; vertical-align: top; }
+.guide-table th { background: var(--accent-soft); }
+.guide-table .chip { font-size: 10px; background: var(--accent); color: #fff; border-radius: 20px; padding: 1px 7px; margin-left: 4px; }
+
+/* ---------- report overlay & printable sheet (v3.1) ---------- */
+#report-overlay {
+  position: fixed; inset: 0; z-index: 200; overflow-y: auto;
+  background: rgba(15, 23, 42, .55); backdrop-filter: blur(3px);
+}
+.report-toolbar {
+  position: sticky; top: 0; z-index: 10;
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  max-width: 860px; margin: 0 auto; padding: 10px 16px;
+  background: #fff; border-bottom: 1px solid var(--line);
+}
+.rt-title { font-weight: 700; font-size: 14px; color: var(--text); }
+.rt-actions { display: flex; gap: 8px; }
+.report-sheet {
+  max-width: 860px; margin: 16px auto 40px; background: #fff;
+  padding: 44px 54px 56px; color: #16202e;
+  font-family: Georgia, "Times New Roman", serif; font-size: 13.5px; line-height: 1.55;
+  box-shadow: 0 8px 40px rgba(2, 8, 23, .45);
+}
+.rp-cover { border: 2px solid #1e3a8a; border-radius: 8px; padding: 18px 22px; margin-bottom: 22px; }
+.rp-cover-title { font-size: 21px; font-weight: 700; letter-spacing: 1.5px; color: #1e3a8a; text-align: center; }
+.rp-cover-sub { text-align: center; color: #475069; font-size: 12.5px; margin: 5px 0 14px; font-style: italic; }
+.rp-meta { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.rp-meta td { border: 1px solid #c6cede; padding: 6px 10px; }
+.rp-meta td:nth-child(odd) { background: #eef2fb; font-weight: 700; width: 17%; }
+.rp-green { color: #15803d; } .rp-red { color: #b91c1c; }
+
+.rp-sec { margin: 26px 0; }
+.rp-sec h2 {
+  font-size: 15.5px; color: #1e3a8a; border-bottom: 2px solid #1e3a8a;
+  padding-bottom: 4px; margin-bottom: 12px; letter-spacing: .4px;
+}
+.rp-p { margin: 9px 0; }
+.rp-eq {
+  font-family: "JetBrains Mono", Consolas, monospace; font-size: 12.5px;
+  background: #f6f8fd; border-left: 3px solid #2563eb; border-radius: 0 6px 6px 0;
+  padding: 8px 12px; margin: 7px 0; overflow-x: auto;
+}
+.rp-note {
+  font-size: 12px; color: #44506a; background: #f8fafc; border: 1px dashed #c9d2e3;
+  border-radius: 8px; padding: 9px 12px; margin: 8px 0;
+}
+.rp-verdict { border-radius: 8px; padding: 9px 13px; margin: 9px 0; font-weight: 600; font-size: 13px; }
+.rp-verdict.pass { background: #e7f6ec; color: #15803d; border: 1px solid #bfe6cc; }
+.rp-verdict.fail { background: #fdeaea; color: #b91c1c; border: 1px solid #f2c1c1; }
+.rp-table { width: 100%; border-collapse: collapse; font-size: 12px; margin: 9px 0; }
+.rp-table th { background: #1e3a8a; color: #fff; padding: 6px 8px; text-align: left; font-weight: 600; }
+.rp-table td { border: 1px solid #c6cede; padding: 5px 8px; vertical-align: top; }
+.rp-table tr:nth-child(even) td { background: #f4f6fb; }
+.rp-sig { display: flex; gap: 26px; margin-top: 34px; }
+.rp-sig > div { flex: 1; text-align: center; font-size: 12px; color: #44506a; }
+.rp-sig span { display: block; font-weight: 700; color: #16202e; margin-bottom: 34px; }
+.rp-sig .sig-name { border-top: 1px solid #16202e; padding-top: 6px; }
+.rp-sig .sig-line { border-top: 1px solid #16202e; }
+.rp-sig em { display: block; margin-top: 5px; font-size: 11px; }
+
+/* print: the report sheet only, on A4 */
+@media print {
+  @page { size: A4; margin: 12mm; }
+  body { background: #fff; }
+  body > *:not(#report-overlay) { display: none !important; }
+  #report-overlay { position: static; overflow: visible; background: #fff; backdrop-filter: none; }
+  .report-toolbar { display: none !important; }
+  .report-sheet { max-width: 100%; margin: 0; padding: 0; box-shadow: none; font-size: 11.5px; }
+  .rp-sec, .rp-table tr, .rp-eq, .rp-verdict, .rp-note { break-inside: avoid; }
+}

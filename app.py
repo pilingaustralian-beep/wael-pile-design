@@ -133,7 +133,7 @@ initial_values = {
     "socket_mode": True,
     "fos_geotech": 2.5,
     "nh": 5.0,   # Subgrade modulus (MN/m³)
-    "rho_min_ui": 0.4,    # min reinforcement ratio % (v2.5, BS 8110 / Abu Dhabi 0.8%)
+    "rho_min_ui": 0.4,    # min reinforcement ratio % - BS 8110-1:1997 cl.3.12.5.3 baseline (0.4%); governing = max(baseline, calculated)
     "quc_unit": "MPa",    # units of rock UCS input (v2.5); library values are MPa
     "rock_method_ui": "Rosenberg & Journeaux",
     "quc_toe": 0.0,       # v2.6: optional separate toe UCS for end bearing (same unit as quc_unit)
@@ -337,7 +337,7 @@ st.sidebar.subheader("⚙️ Global Design Options")
 st.sidebar.checkbox("Socket Analysis Mode", key="socket_mode", help="Ignore skin friction for all layers above the first rock layer. Use for rock-socketed piles.")
 st.sidebar.number_input("Geotech Factor of Safety (FoS)", 1.5, 5.0, key="fos_geotech", help="Required geotech FoS in compression. BS 8004:1986 works with 2.0–3.0: 2.0 when justified by load tests / well-known ground (the Excel sheet judged FoS = 2.004 against 2.0), or 2.5–3.0 when the project specification demands it. The tension (uplift) requirement = this value × 1.5.")
 st.sidebar.number_input("Subgrade Modulus nh (MN/m³)", 0.5, 50.0, key="nh", help="Lateral analysis for sand. Typical: 2–5 loose, 5–15 medium, 15–40 dense.")
-st.sidebar.number_input("Min Reinforcement Ratio (%)", 0.4, 1.5, key="rho_min_ui", help="BS 8110 absolute minimum = 0.4%. Abu Dhabi practice for Ø600 piles with fy = 460 MPa commonly requires 0.8% (BS 8110 Chart 14).")
+st.sidebar.number_input("Min Reinforcement Ratio (%)", 0.4, 1.5, key="rho_min_ui", help="Baseline minimum longitudinal reinforcement = 0.4% of the gross section (BS 8110-1:1997 cl. 3.12.5.3) - the value adopted by the Excel methodology (10 x Ø16 in the 600 mm pile = 0.71%). The GOVERNING requirement is the larger of this baseline and the ratio calculated from the applied moment & axial load (Chart-14-type check), while uplift steel is checked separately as As = 2.0 x T / (0.85 fy). Raise this setting only if the project specification demands more (e.g. 0.5%, or the 0.8% ultimate-condition quote of BS 8110 Chart 14).")
 st.sidebar.selectbox("Rock UCS Input Units", ["MPa", "kPa", "kg/cm²"], key="quc_unit", help="Units of the value typed in the 'Phi/Cu/quc' column for rock layers. The built-in soil library uses MPa. Internally converted to kg/cm² (1 MPa = 10.197 kg/cm²).")
 st.sidebar.number_input("Toe UCS for End Bearing (optional)", 0.0, 25000.0, key="quc_toe", help="v2.6: a SEPARATE UCS used only for end bearing Qb at the pile toe, entered in the SAME unit chosen above (kPa / MPa / kg/cm²). Leave 0 to use the toe rock layer's own UCS. Example: shaft UCS = 1500 kPa but toe UCS = 1590 kPa (as in the Excel sheet) → enter 1590 so Qb matches the sheet exactly.")
 st.sidebar.selectbox("Force Units in Results", ["طن (t)", "kN", "الاثنان (t + kN)"], key="force_unit", help="v2.6: display units for capacities and loads in the Analysis and Report tabs. Conversion uses 1 t = 9.80665 kN. Note: the Excel sheet divides by 10, so its ton values are ~2% lower than the exact conversion.")

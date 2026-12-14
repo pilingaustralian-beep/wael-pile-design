@@ -21,7 +21,7 @@
       </div>
     </div>
     <div class="topbar-meta">
-      <span class="chip">web v3.0</span>
+      <span class="chip">web v3.1</span>
       <span class="chip">engine v2.7</span>
       <span class="chip credit">Developed by Eng. Wael Radwan</span>
     </div>
@@ -80,7 +80,8 @@
       <div class="grid3">
         <label>Required geotech FoS<input id="set-fos" type="number" step="0.05" min="1.5" max="5" value="2.50"></label>
         <label>Subgrade nh (MN/m³)<input id="set-nh" type="number" step="1" min="1" value="5"></label>
-        <label>Min reinf. ratio ρ (%)<input id="set-rho" type="number" step="0.1" min="0.2" max="2" value="0.8"></label>
+        <label>Min reinf. ratio ρ (%)<input id="set-rho" type="number" step="0.1" min="0.2" max="2" value="0.4"
+          title="BS 8110-1:1997 cl.3.12.5.3 baseline (0.4%). Governing requirement = max(baseline, calculated from M & N); uplift steel checked separately."></label>
         <label>UCS input unit
           <select id="set-quc-unit">
             <option value="kPa">kPa</option>
@@ -106,6 +107,40 @@
         <label class="check"><input id="set-socket" type="checkbox" checked> Socket analysis mode (ignore skin friction above rock)</label>
       </div>
       <p class="hint">Toe UCS 0 = use the rock layer's own UCS at the base (leave 0 unless the borehole gives a separate toe value).</p>
+      <details class="guide">
+        <summary>ⓘ Guide — what do the socket friction methods mean?</summary>
+        <div class="guide-body">
+          <p>Rock-socket <b>side friction</b> q<sub>s</sub> is scaled from the rock's unconfined compressive strength
+          q<sub>uc</sub> by a method-specific reduction factor, then multiplied by an <b>RQD correction</b>
+          β<sub>RQD</sub> applied by the engine to all methods: RQD ≥ 75% → 1.0 · 50–75% → 0.7 · &lt; 50% → 0.3.
+          End bearing is independent of this choice: it always uses N<sub>cr</sub> from RQD (Rosenberg &amp; Journeaux
+          table: ≥ 75% → 4.5 · 50–75% → 3.0 · &lt; 50% → 1.0) — identical to the Excel methodology's adopted minimum
+          q<sub>b</sub> = (q<sub>uc</sub>/2)·N<sub>c</sub> = 0.5 × 9 × q<sub>uc</sub>.</p>
+          <table class="guide-table">
+            <thead><tr><th>Method</th><th>Equation (engine)</th><th>When to use</th></tr></thead>
+            <tbody>
+              <tr><td><b>Rosenberg &amp; Journeaux</b> <span class="chip">default</span></td>
+                  <td>Weak rock (q<sub>uc</sub> &lt; 5 MPa): q<sub>s</sub> = α · 0.5 · q<sub>uc</sub> · β<sub>RQD</sub><br>
+                      Strong rock (≥ 5 MPa): q<sub>s</sub> = 0.05 · q<sub>uc</sub> · β<sub>RQD</sub></td>
+                  <td>The Excel methodology case: α = 0.4 with the ½q<sub>uc</sub> form reproduces its adopted
+                      "Terzaghi adhesion" exactly (q<sub>s</sub> = 0.4 × ½ × 1500 = 300 kPa). α is entered per layer
+                      in the <b>α rock</b> column.</td></tr>
+              <tr><td><b>Williams &amp; Pells</b> (1980)</td>
+                  <td>q<sub>s</sub> = α<sub>chart</sub> · q<sub>uc</sub> · β<sub>RQD</sub></td>
+                  <td>When you have the W&amp;P design chart α for your rock (the Excel comparison used α = 0.37 with
+                      its own RQD correction 0.65).</td></tr>
+              <tr><td><b>Simple Adhesion (α × q<sub>uc</sub>)</b></td>
+                  <td>q<sub>s</sub> = α · q<sub>uc</sub> · β<sub>RQD</sub></td>
+                  <td>The most direct form — use when the geotechnical report states an adhesion/roughness factor
+                      explicitly. Slightly higher than Rosenberg for the same α, so check the result against the
+                      report's stated q<sub>s</sub>.</td></tr>
+            </tbody>
+          </table>
+          <p><b>Which should I pick?</b> For the Abu Dhabi weak calcareous rock of this project,
+          <b>Rosenberg &amp; Journeaux with α ≈ 0.4</b> matches the approved Excel calculations exactly. All three
+          methods use the same end-bearing rule, so switching methods changes only the socket friction Q<sub>s</sub>.</p>
+        </div>
+      </details>
     </section>
 
     <section class="card">
@@ -137,6 +172,7 @@
     <div class="run-actions">
       <button id="btn-calculate" class="btn primary" type="button">Calculate</button>
       <button id="btn-study" class="btn secondary" type="button">Length study</button>
+      <button id="btn-report" class="btn secondary" type="button">Full Report</button>
     </div>
   </aside>
 
@@ -160,11 +196,16 @@
       </div>
 
       <section class="card">
-        <h2>Length Optimization Study</h2>
-        <p class="hint">Every scan re-runs the full engine with the current inputs — only the pile length changes.</p>
-        <div id="study-chart" hidden></div>
-        <div id="study-note" class="note" hidden></div>
-        <div class="table-scroll"><div id="study-table"></div></div>
+        <div class="card-head">
+          <h2>Length Optimization Study</h2>
+          <button id="btn-study-toggle" class="btn ghost small" type="button" hidden>Show ▾</button>
+        </div>
+        <p class="hint">Every scan re-runs the full engine with the current inputs — only the pile length changes. The button above the results lets you hide them again.</p>
+        <div id="study-body" hidden>
+          <div id="study-chart" hidden></div>
+          <div id="study-note" class="note" hidden></div>
+          <div class="table-scroll"><div id="study-table"></div></div>
+        </div>
       </section>
 
       <section class="card">
@@ -202,8 +243,19 @@
 </main>
 
 <footer class="footer">
-  Pile Design Suite v3.0 · engine v2.7 (golden-parity verified against the Excel methodology) · Deployed free on Vercel · Developed by Eng. Wael Radwan
+  Pile Design Suite v3.1 · engine v2.7 (golden-parity verified against the Excel methodology) · Deployed free on Vercel · Developed by Eng. Wael Radwan
 </footer>
+
+<div id="report-overlay" hidden>
+  <div class="report-toolbar">
+    <div class="rt-title">Detailed Calculation Report — printable (A4)</div>
+    <div class="rt-actions">
+      <button id="btn-report-print" class="btn primary small" type="button">Print / Save PDF</button>
+      <button id="btn-report-close" class="btn ghost small" type="button">Close</button>
+    </div>
+  </div>
+  <div id="report-sheet" class="report-sheet"></div>
+</div>
 
 <script src="js/app.js"></script>
 </body>

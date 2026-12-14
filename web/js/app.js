@@ -18,6 +18,7 @@ const txt = (id) => $(id).value.trim();
 let layers = [];
 let lastResult = null;
 let lastStudy = null;
+let lastReport = null;
 
 const TYPE_EN = { sand: "Sand", clay: "Clay", rock: "Rock" };
 /* The Streamlit app stores the soil type in Arabic; project JSON files keep
@@ -118,7 +119,7 @@ function applyPayload(p) {
   $("reinf-stirrup-dia").value = r.stirrup_dia ?? 8; $("reinf-stirrup-sp").value = r.stirrup_sp ?? 150;
   const s = p.settings || {};
   $("set-fos").value = s.fos_geotech ?? 2.5; $("set-nh").value = s.nh ?? 5;
-  $("set-rho").value = s.rho_min ?? 0.8; $("set-socket").checked = !!s.socket_mode;
+  $("set-rho").value = s.rho_min ?? 0.4; $("set-socket").checked = !!s.socket_mode;
   $("set-quc-unit").value = s.quc_unit ?? "MPa"; $("set-quc-toe").value = s.quc_toe ?? 0;
   $("set-rock-method").value = s.rock_method ?? "rosenberg";
   layers = (p.layers || []).map(l => ({ ...l }));
@@ -131,7 +132,7 @@ const SAMPLE = {
   geometry: { dia: 600, length: 8.0, cut_off: 0, ground: 0, gwt: -1.9, cover: 75 },
   loads: { vertical: 1800, tension: 294, horizontal: 0 },
   reinf: { bar_dia: 16, num_bars: 10, stirrup_dia: 8, stirrup_sp: 150 },
-  settings: { fcu: 40, fy: 460, fos_geotech: 2.5, nh: 5, rho_min: 0.8, socket_mode: true,
+  settings: { fcu: 40, fy: 460, fos_geotech: 2.5, nh: 5, rho_min: 0.4, socket_mode: true,
               quc_unit: "MPa", quc_toe: 1.59, rock_method: "adhesion" },
   layers: [
     { name: "Sandy Fill", type: "sand", top: 0, bottom: 2, gamma: 17, strength: 28, coef: 50, es: 15000, alpha_rock: null, rqd: null },
@@ -197,11 +198,12 @@ function importProject(file) {
 }
 
 /* ------------------------------------------------------------------ API ---- */
-async function callApi(action) {
+async function callApi(action, extra) {
+  const body = { action, payload: collectPayload(), ...(extra || {}) };
   const res = await fetch(API_BASE + "/api/index", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action, payload: collectPayload() }),
+    body: JSON.stringify(body),
   });
   const data = await res.json();
   if (!res.ok || data.ok === false) {
@@ -297,9 +299,9 @@ function renderStructural(d) {
   const s = d.structural, g = d.geotech;
   const rows = [
     ["Concrete working stress", `${s.working_stress_mpa.toFixed(2)} MPa / allowable ${s.allowable_stress_mpa.toFixed(2)} MPa`, s.concrete_stress_ok],
-    ["Axial capacity N (BS 8110: 0.4fcu·Ac + 0.75fy·Asc)", `N_ult = ${fmt(s.N_ult_kn, 0)} kN · N_safe = ${fmt(s.N_safe_kn, 0)} kN (FoS 1.5)`, null],
+    ["Axial capacity N (BS 8110 Eq 38: 0.4fcu·Ac,net + 0.8fy·As)", `N_ult = ${fmt(s.N_ult_kn, 0)} kN · N_safe = ${fmt(s.N_safe_kn, 0)} kN (FoS 1.5)`, null],
     ["Utilization vs safe axial capacity", `${fmt(100 * (s.utilization_vs_safe ?? 0), 0)} % of N_safe`, (s.utilization_vs_safe ?? 2) <= 1],
-    ["Min reinforcement ratio", `ρ provided ${s.rho_prov_pct.toFixed(2)} % · required ${s.rho_req_pct.toFixed(2)} %`, s.rho_ok],
+    ["Min reinforcement ratio (baseline 0.4% + calculated)", `ρ provided ${s.rho_prov_pct.toFixed(2)} % · required ${s.rho_req_pct.toFixed(2)} %`, s.rho_ok],
     ["Uplift steel As_req (FoS 2.0, 0.85fy)", `${fmt(s.as_uplift_req_mm2, 0)} mm² required · provided ${fmt(s.Asc_mm2, 0)} mm²`, s.uplift_ok],
     ["Stirrups", `spacing ${s.stirrup.spacing_mm} mm · limit ${s.stirrup.limit_mm} mm`, s.stirrup.ok],
     ["Max moment (lateral, Reese–Matlock)", `Mmax = ${fmt(s.Mmax_knm, 1)} kN·m`, null],
@@ -320,6 +322,8 @@ const PLOT_LAYOUT = {
 };
 
 function renderStudy(d) {
+  $("study-body").hidden = false;
+  $("btn-study-toggle").textContent = "Hide ▴";
   $("study-chart").hidden = false;
   $("study-note").hidden = false;
   $("study-note").textContent = d.note;
@@ -476,6 +480,71 @@ function drawSection() {
   $("svg-section").innerHTML = svg + "</svg>";
 }
 
+/* --------------------------------------------------------------- report ---- */
+function reportBlock(b) {
+  switch (b.t) {
+    case "p": return `<p class="rp-p">${b.html}</p>`;
+    case "eq": return `<div class="rp-eq">${b.html}</div>`;
+    case "note": return `<div class="rp-note">${b.html}</div>`;
+    case "verdict": return `<div class="rp-verdict ${b.pass ? "pass" : "fail"}">${b.pass ? "✓" : "✗"} ${b.text}</div>`;
+    case "table": return `<div class="table-scroll"><table class="rp-table"><thead><tr>${b.head.map(h => `<th>${h}</th>`).join("")}</tr></thead><tbody>${b.rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+    case "sig": return `<div class="rp-sig">
+        <div><span>Prepared by</span><div class="sig-name">${b.prepared}</div><em>Date: ${b.date}</em></div>
+        <div><span>Checked by</span><div class="sig-line"></div><em>Name / Signature</em></div>
+        <div><span>Approved by</span><div class="sig-line"></div><em>Name / Signature</em></div>
+      </div>`;
+    default: return "";
+  }
+}
+
+function renderReport(d) {
+  const r = d.report;
+  const res = d.results;
+  let html = `
+    <div class="rp-cover">
+      <div class="rp-cover-title">BORED PILE DESIGN</div>
+      <div class="rp-cover-sub">Detailed Calculation Report — for Consultant Review &amp; Authority Approval</div>
+      <table class="rp-meta"><tbody>
+        <tr><td>Project</td><td>${r.project}</td><td>Report date</td><td>${r.date}</td></tr>
+        <tr><td>Job No.</td><td>${r.job}</td><td>Engine / Web app</td><td>${r.engine ?? "v2.7"} / web v3.1</td></tr>
+        <tr><td>Headline result</td><td colspan="3">Q<sub>u</sub> = <b>${fmt(res.Qu, 1)} kN</b> · FoS = <b>${res.FoS.toFixed(3)}</b>
+            (required ≥ ${res.FoS_required.toFixed(2)}) · settlement ${res.settlement_mm.toFixed(1)} mm ·
+            overall verdict: <b class="${res.overall_pass ? "rp-green" : "rp-red"}">${res.overall_pass ? "ADEQUATE" : "NOT ADEQUATE"}</b></td></tr>
+        <tr><td>Reference codes</td><td colspan="3">BS 8004:1986 · BS 8110-1:1997 · Tomlinson (1987) · Vesic (1977) ·
+            Rosenberg &amp; Journeaux (1976) · Williams &amp; Pells (1980) · IBC 2009</td></tr>
+      </tbody></table>
+    </div>`;
+  r.sections.forEach(s => {
+    html += `<section class="rp-sec"><h2>${s.num}. ${s.title}</h2>` +
+      s.blocks.map(reportBlock).join("") + `</section>`;
+  });
+  $("report-sheet").innerHTML = html;
+  $("report-overlay").hidden = false;
+  document.body.style.overflow = "hidden";
+}
+
+async function runReport() {
+  const btn = $("btn-report");
+  btn.disabled = true; btn.innerHTML = `<span class="spin"></span> Building report…`;
+  try {
+    const data = await callApi("report", { study: lastStudy });
+    lastReport = data;
+    renderReport(data);
+  } catch (err) { showError(err.message); }
+  btn.disabled = false; btn.textContent = "Full Report";
+}
+
+function closeReport() {
+  $("report-overlay").hidden = true;
+  document.body.style.overflow = "";
+}
+
+function toggleStudy() {
+  const body = $("study-body");
+  body.hidden = !body.hidden;
+  $("btn-study-toggle").textContent = body.hidden ? "Show ▾" : "Hide ▴";
+}
+
 function setStatusNote(msg) {
   $("placeholder").hidden = true;
   const area = $("results-area");
@@ -493,5 +562,9 @@ $("btn-import").addEventListener("click", () => $("file-import").click());
 $("file-import").addEventListener("change", (e) => { if (e.target.files[0]) importProject(e.target.files[0]); });
 $("btn-calculate").addEventListener("click", runCalculate);
 $("btn-study").addEventListener("click", runStudy);
+$("btn-study-toggle").addEventListener("click", toggleStudy);
+$("btn-report").addEventListener("click", runReport);
+$("btn-report-close").addEventListener("click", closeReport);
+$("btn-report-print").addEventListener("click", () => window.print());
 
 applyPayload(SAMPLE);

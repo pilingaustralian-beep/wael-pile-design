@@ -25,22 +25,44 @@ def reinforcement_area(bar_dia, num):
 
 
 def ultimate_axial_capacity(Ac_mm2, Asc_mm2, fcu, fy):
-    """N = 0.4 fcu Ac + 0.75 fy Asc (BS 8110)"""
-    N_newton = 0.4 * fcu * Ac_mm2 + 0.75 * fy * Asc_mm2
+    """N = 0.4 fcu Ac + 0.8 As fy   (Eq 38, BS 8110:1997)
+
+    v3.1: matches the project Excel methodology sheet EXACTLY (rows 136-139):
+    Ac is the NET concrete area (gross - steel) and the steel term uses 0.8 fy.
+    Excel golden case (600 mm, 10 x 16 mm, fcu 40, fy 460):
+        N = 0.4*40*280732.72 + 0.8*460*2010.62 = 5,231,631 N = 5231.63 kN
+        Safe N = N / 1.5 = 3487.75 kN  (Excel: 348.78 tons, ton = 10 kN)
+    """
+    Ac_net = Ac_mm2 - Asc_mm2
+    N_newton = 0.4 * fcu * Ac_net + 0.8 * fy * Asc_mm2
     return N_newton / 1000.0  # kN
 
 
 def min_reinforcement_check(Ac_mm2, Asc_mm2, pile_dia_mm, axial_load_kN, moment_kNm, fcu, fy, rho_min_code=0.4):
-    """v2.5: rho_min_code is now user-configurable (BS 8110 Chart 14 guidance;
-    Abu Dhabi practice commonly 0.8% for Ø600 & fy=460)."""
+    """Minimum longitudinal reinforcement check.
+
+    Governing requirement = max(baseline, calculated):
+      1. Baseline rho_min_code (default 0.4 % of gross area) - BS 8110-1:1997
+         cl. 3.12.5.3 minimum longitudinal reinforcement, the value adopted as
+         the default by the Streamlit app and the Excel methodology.
+         User-editable: raise it if the project specification requires more
+         (some specs quote 0.5 % or the 0.8 % ultimate-condition quote of
+         BS 8110 Chart 14 for heavily loaded sections).
+      2. Calculated requirement from the applied loads (Chart-14-type check):
+         As_m = M / (0.87 fy 0.7h) for the bending moment, plus
+         As_n = (N - 0.4 fcu Ac) / (0.75 fy) for any axial load not carried by
+         the concrete alone (0 when the concrete alone is sufficient).
+    The uplift case is checked separately by tension_reinforcement_check
+    (As = FoS x T / (0.85 fy), Excel methodology section 3.3).
+    """
     rho_prov = (Asc_mm2 / Ac_mm2) * 100
     h = pile_dia_mm
     rho_code_min = rho_min_code
-        
+
     d_cage = 0.7 * h
     as_m = (abs(moment_kNm) * 10**6) / (0.87 * fy * d_cage) if fy > 0 and d_cage > 0 else 0
     as_n = ((axial_load_kN * 1000) - (0.4 * fcu * Ac_mm2)) / (0.75 * fy) if fy > 0 else 0
-    
+
     rho_calc = (max(as_m, 0) + max(as_n, 0)) / Ac_mm2 * 100 if Ac_mm2 > 0 else 0
     rho_req = max(rho_code_min, round(rho_calc, 2))
     return rho_prov, rho_req, rho_prov >= rho_req

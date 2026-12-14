@@ -13,7 +13,7 @@ Golden parity case (Excel methodology sheet):
 
 Single entry point (action dispatch, avoids any rewrite ambiguity):
     GET  /            -> health / meta
-    POST /api/index   -> {"action": "calculate" | "length_study", "payload": {...}}
+    POST /api/index   -> {"action": "calculate" | "length_study" | "report", "payload": {...}}
 
 The engine's internal enum values are Arabic; every engine-emitted string is
 translated here so the web app stays 100% English.
@@ -45,7 +45,7 @@ from structural import (
 from reese_matlock import moment_and_distribution
 
 ENGINE_VERSION = "v2.7"
-WEB_VERSION = "v3.0.0"
+WEB_VERSION = "v3.1.0"
 KN_PER_TON = 9.80665
 
 # ---- translations of engine-emitted strings (engine internals stay untouched) ----
@@ -291,7 +291,9 @@ def _translate_segments(segments):
     return out
 
 
-def action_calculate(payload: dict):
+def _compute_all(payload: dict) -> dict:
+    """Single engine run feeding BOTH the on-screen result and the printable
+    report, so the two can never disagree."""
     layers = build_layers(payload)
     pile, loads, options, dia, fcu, fy = build_core_objects(payload)
     geo = calculate_layered_bearing(layers, pile, loads, options)
@@ -315,7 +317,7 @@ def action_calculate(payload: dict):
             "T_char": _py(T_val),
             "Zmax": _py(Zmax),
             "Mmax": _py(Mmax),
-            "curve": [[float(c[0]), float(c[1]), float(c[2]), float(c[3])] for c in curve],
+            "curve": [[float(x[0]), float(x[1]), float(x[2]), float(x[3])] for x in curve],
         }
     except Exception as exc:  # lateral is auxiliary - never block axial results
         lateral = {"method": "unavailable", "Mmax": 0.0, "curve": [], "error": str(exc)}
@@ -334,7 +336,46 @@ def action_calculate(payload: dict):
     for ar, en in ROCK_METHOD_EN.items():
         toe_note = toe_note.replace(ar, en)
 
-    fos_req = options.fos_geotech
+    structural = {
+        "Ac_mm2": Ac,
+        "Asc_mm2": Asc,
+        "rho_prov_pct": rho_prov,
+        "rho_req_pct": rho_req,
+        "rho_ok": bool(rho_ok),
+        "working_stress_mpa": fc,
+        "allowable_stress_mpa": fa,
+        "concrete_stress_ok": bool(conc_ok),
+        "N_ult_kn": N_ult,
+        "N_safe_kn": N_ult / 1.5,
+        "utilization_vs_safe": loads.working_vertical / (N_ult / 1.5) if N_ult > 0 else None,
+        "Mmax_knm": _py(Mmax),
+        "as_uplift_req_mm2": as_uplift,
+        "uplift_ok": Asc >= as_uplift if as_uplift > 0 else True,
+        "stirrup": {"spacing_mm": sp, "limit_mm": sp_limit, "ok": bool(sp_ok)},
+        "nm_diagram": {"N": [_py(x) for x in N_pts], "M": [_py(x) for x in M_pts]},
+    }
+
+    return {
+        "layers_obj": layers,
+        "layers_clean": [_clean_layer(raw) for raw in payload.get("layers", [])],
+        "ignored_flags": [bool(l.ignore_skin_friction) for l in layers],
+        "pile": pile, "loads": loads, "options": options,
+        "dia": dia, "fcu": fcu, "fy": fy,
+        "bar_dia": bar_dia, "bar_num": bar_num,
+        "stirrup_dia": stirrup_dia, "stirrup_sp": stirrup_sp,
+        "socket_mode": bool(payload.get("settings", {}).get("socket_mode", True)),
+        "rho_min_ui": rho_min_ui,
+        "engine": ENGINE_VERSION,
+        "geo": geo, "structural": structural, "lateral": lateral,
+        "required_tension_fos": req_t_fos,
+        "toe_note": toe_note,
+    }
+
+
+def action_calculate(payload: dict):
+    c = _compute_all(payload)
+    geo, structural, lateral = c["geo"], c["structural"], c["lateral"]
+    fos_req = c["options"].fos_geotech
     return {
         "ok": True,
         "action": "calculate",
@@ -351,7 +392,7 @@ def action_calculate(payload: dict):
             "FoS_required": fos_req,
             "FoS_pass": geo["FoS"] >= fos_req,
             "FoS_tension": geo["FoS_tension"],
-            "required_tension_fos": req_t_fos,
+            "required_tension_fos": c["required_tension_fos"],
             "settlement_mm": geo["Settlement"],
             "settlement_s1": geo["Settlement_s1"],
             "settlement_s2": geo["Settlement_s2"],
@@ -361,27 +402,41 @@ def action_calculate(payload: dict):
             "avg_Es_friction": geo["avg_Es"],
             "Es_tip": geo["Es_tip"],
             "segments": _translate_segments(geo["Segments"]),
-            "toe_note": toe_note,
+            "toe_note": c["toe_note"],
         },
-        "structural": {
-            "Ac_mm2": Ac,
-            "Asc_mm2": Asc,
-            "rho_prov_pct": rho_prov,
-            "rho_req_pct": rho_req,
-            "rho_ok": bool(rho_ok),
-            "working_stress_mpa": fc,
-            "allowable_stress_mpa": fa,
-            "concrete_stress_ok": bool(conc_ok),
-            "N_ult_kn": N_ult,
-            "N_safe_kn": N_ult / 1.5,
-            "utilization_vs_safe": loads.working_vertical / (N_ult / 1.5) if N_ult > 0 else None,
-            "Mmax_knm": _py(Mmax),
-            "as_uplift_req_mm2": as_uplift,
-            "uplift_ok": Asc >= as_uplift if as_uplift > 0 else True,
-            "stirrup": {"spacing_mm": sp, "limit_mm": sp_limit, "ok": bool(sp_ok)},
-            "nm_diagram": {"N": [_py(x) for x in N_pts], "M": [_py(x) for x in M_pts]},
-        },
+        "structural": structural,
         "lateral": lateral,
+    }
+
+
+def action_report(payload: dict):
+    """Consultant-ready printable calculation report (web v3.1).
+
+    Built from the SAME engine run as action_calculate - numbers on the
+    report are guaranteed identical to the on-screen results. Structure and
+    equations follow the approved Excel methodology sheet:
+    design data -> soil profile -> geotech (Qs/Qb/Qu/FoS + tension) ->
+    structural (stress, Eq 38, Reese-Matlock moment, reinforcement, links) ->
+    settlement -> summary & conclusion -> references + signatures.
+    """
+    from report import build_report
+    c = _compute_all(payload)
+    g, st = c["geo"], c["structural"]
+    rep = build_report(c, payload, study=payload.get("study"))
+    return {
+        "ok": True,
+        "action": "report",
+        "engine": ENGINE_VERSION,
+        "web": WEB_VERSION,
+        "results": {
+            "Qs": g["Qs"], "Qb": g["Qb"], "Qu": g["Qu"], "Qall": g["Qall"],
+            "FoS": g["FoS"], "FoS_required": c["options"].fos_geotech,
+            "FoS_tension": g["FoS_tension"], "settlement_mm": g["Settlement"],
+            "N_ult_kn": st["N_ult_kn"], "N_safe_kn": st["N_safe_kn"],
+            "rho_prov_pct": st["rho_prov_pct"], "rho_req_pct": st["rho_req_pct"],
+            "overall_pass": rep["overall_pass"],
+        },
+        "report": rep,
     }
 
 
@@ -500,6 +555,7 @@ def action_length_study(payload: dict):
 ACTIONS = {
     "calculate": action_calculate,
     "length_study": action_length_study,
+    "report": action_report,
 }
 
 
