@@ -412,7 +412,7 @@ function drawProfile() {
   const span = maxDepth - topElev;
   const W = 400, ppm = Math.max(14, Math.min(26, 560 / span));
   const H = span * ppm + 46;
-  const colX = 92, colW = 170, py = (elev) => 30 + (elev - topElev) * ppm;
+  const colX = 92, colW = 170, py = (elev) => 30 + (topElev - elev) * ppm;
   const pileW = Math.min(46, 26 + dia / 40);
   const pcx = colX + colW / 2;
 
