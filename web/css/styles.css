@@ -289,3 +289,8 @@ input[type="number"] { font-family: var(--mono); font-weight: 500; }
   .report-sheet { max-width: 100%; margin: 0; padding: 0; box-shadow: none; font-size: 11.5px; }
   .rp-sec, .rp-table tr, .rp-eq, .rp-verdict, .rp-note { break-inside: avoid; }
 }
+
+/* v3.2: report embedded figures */
+.rp-fig { text-align: center; margin: 12px 0 4px; break-inside: avoid; }
+.rp-fig svg, .rp-fig img { max-width: 100%; height: auto; border: 1px solid #c6cede; border-radius: 8px; background: #fff; }
+.rp-figcap { text-align: center; font-size: 11.5px; color: #44506a; font-style: italic; margin-bottom: 14px; }

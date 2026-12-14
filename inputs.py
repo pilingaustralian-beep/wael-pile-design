@@ -15,6 +15,10 @@ class RockMethod(Enum):
     ADHESION = "التصاق بسيط (α)"
     WILLIAMS_PELLS = "Williams & Pells"
     ROSENBERG_JOURNEAUX = "Rosenberg & Journeaux"
+    # v3.2: compute ALL published methods and adopt the MINIMUM socket
+    # friction (worst case) - the procedure of the Excel methodology sheet
+    # section 4.2.2 (0.361 / 0.300 / 0.375 N/mm2 -> adopted 0.300).
+    COMPARATIVE_MIN = "مقارنة الطرق الثلاث (الأصغر)"
 
 @dataclass
 class Project:

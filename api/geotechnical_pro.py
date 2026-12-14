@@ -26,6 +26,26 @@ def _rock_skin_friction(layer: SoilLayer, quc_kpa: float, beta_q: float):
         note = f"fs (Williams&Pells) = alpha_chart({alpha}) * quc({quc_kpa:.0f} kPa) * beta_rqd({beta_q}) = {fs:.2f} kPa"
         return fs, note
 
+    if method == RockMethod.COMPARATIVE_MIN:
+        # v3.2 - Excel methodology sheet section 4.2.2: ALL published methods
+        # are computed and the MINIMUM socket friction is adopted (worst case).
+        # Candidates (each x beta_rqd):
+        #   1. Williams & Pells form:  alpha_chart * quc       (alpha = user chart factor)
+        #   2. Terzaghi adhesion:      0.4 * C,  C = quc / 2   (Excel: 0.4 x 0.75 = 0.300 N/mm2)
+        #   3. Rosenberg & Journeaux:  0.25 * quc (a=0.25, b=1.00, as in the Excel sheet)
+        #   4. Engine Rosenberg form:  alpha*0.5*quc (weak) / 0.05*quc (hard) - keeps the
+        #      comparative result never less conservative than any single-method run.
+        f_wp = alpha * quc_kpa * beta_q
+        f_terz = 0.4 * 0.5 * quc_kpa * beta_q
+        f_rj = 0.25 * quc_kpa * beta_q
+        f_eng = (alpha * 0.5 * quc_kpa * beta_q) if quc_kpa < 5000 else (0.05 * quc_kpa * beta_q)
+        fs = min(f_wp, f_terz, f_rj, f_eng)
+        note = (f"Comparative (Excel 4.2.2, all x beta_rqd({beta_q})): "
+                f"W&P alpha({alpha})*quc = {f_wp:.1f} | Terzaghi 0.4*(quc/2) = {f_terz:.1f} | "
+                f"R&J 0.25*quc = {f_rj:.1f} | Engine Rosenberg = {f_eng:.1f} "
+                f"-> min = {fs:.2f} kPa")
+        return fs, note
+
     # Default: Rosenberg & Journeaux / weak vs hard split
     if quc_kpa < 5000:
         fs = alpha * 0.5 * quc_kpa * beta_q

@@ -21,7 +21,7 @@
       </div>
     </div>
     <div class="topbar-meta">
-      <span class="chip">web v3.1</span>
+      <span class="chip">web v3.2</span>
       <span class="chip">engine v2.7</span>
       <span class="chip credit">Developed by Eng. Wael Radwan</span>
     </div>
@@ -99,9 +99,10 @@
         </label>
         <label class="span2">Rock socket friction method
           <select id="set-rock-method">
+            <option value="min_all" selected>Comparative — minimum of all methods (Excel)</option>
             <option value="rosenberg">Rosenberg &amp; Journeaux</option>
             <option value="williams">Williams &amp; Pells</option>
-            <option value="adhesion" selected>Simple Adhesion (α × UCS)</option>
+            <option value="adhesion">Simple Adhesion (α × UCS)</option>
           </select>
         </label>
         <label class="check"><input id="set-socket" type="checkbox" checked> Socket analysis mode (ignore skin friction above rock)</label>
@@ -119,26 +120,32 @@
           <table class="guide-table">
             <thead><tr><th>Method</th><th>Equation (engine)</th><th>When to use</th></tr></thead>
             <tbody>
-              <tr><td><b>Rosenberg &amp; Journeaux</b> <span class="chip">default</span></td>
+              <tr><td><b>Comparative — minimum of all</b> <span class="chip">default</span></td>
+                  <td>Computes ALL methods below and adopts the <b>smallest</b> q<sub>s</sub> (worst case), each
+                      × β<sub>RQD</sub></td>
+                  <td>The correct design procedure, per the Excel methodology §4.2.2: it compared the three published
+                      methods (0.361 / 0.300 / 0.375 N/mm²) and adopted the minimum 0.300 N/mm². The report prints the
+                      full comparison table.</td></tr>
+              <tr><td><b>Rosenberg &amp; Journeaux</b></td>
                   <td>Weak rock (q<sub>uc</sub> &lt; 5 MPa): q<sub>s</sub> = α · 0.5 · q<sub>uc</sub> · β<sub>RQD</sub><br>
                       Strong rock (≥ 5 MPa): q<sub>s</sub> = 0.05 · q<sub>uc</sub> · β<sub>RQD</sub></td>
-                  <td>The Excel methodology case: α = 0.4 with the ½q<sub>uc</sub> form reproduces its adopted
-                      "Terzaghi adhesion" exactly (q<sub>s</sub> = 0.4 × ½ × 1500 = 300 kPa). α is entered per layer
-                      in the <b>α rock</b> column.</td></tr>
+                  <td>Single-method run (for sensitivity checks): α = 0.4 reproduces the Excel's "Terzaghi adhesion"
+                      exactly (q<sub>s</sub> = 0.4 × ½ × 1500 = 300 kPa). α is entered per layer in the
+                      <b>α rock</b> column.</td></tr>
               <tr><td><b>Williams &amp; Pells</b> (1980)</td>
                   <td>q<sub>s</sub> = α<sub>chart</sub> · q<sub>uc</sub> · β<sub>RQD</sub></td>
-                  <td>When you have the W&amp;P design chart α for your rock (the Excel comparison used α = 0.37 with
-                      its own RQD correction 0.65).</td></tr>
+                  <td>Single-method run: when you have the W&amp;P design chart α for your rock (the Excel comparison
+                      used α = 0.37 with its own RQD correction 0.65).</td></tr>
               <tr><td><b>Simple Adhesion (α × q<sub>uc</sub>)</b></td>
                   <td>q<sub>s</sub> = α · q<sub>uc</sub> · β<sub>RQD</sub></td>
-                  <td>The most direct form — use when the geotechnical report states an adhesion/roughness factor
-                      explicitly. Slightly higher than Rosenberg for the same α, so check the result against the
-                      report's stated q<sub>s</sub>.</td></tr>
+                  <td>Single-method run: the most direct form — use when the geotechnical report states an
+                      adhesion/roughness factor explicitly.</td></tr>
             </tbody>
           </table>
-          <p><b>Which should I pick?</b> For the Abu Dhabi weak calcareous rock of this project,
-          <b>Rosenberg &amp; Journeaux with α ≈ 0.4</b> matches the approved Excel calculations exactly. All three
-          methods use the same end-bearing rule, so switching methods changes only the socket friction Q<sub>s</sub>.</p>
+          <p><b>Which should I pick?</b> Keep the default <b>Comparative — minimum of all</b>: it is the procedure the
+          approved Excel methodology used (compute every published method, adopt the smallest = worst case). The
+          single-method options remain for sensitivity checks. All methods share the same end-bearing rule
+          (N<sub>cr</sub> from RQD), so the choice affects only the socket friction Q<sub>s</sub>.</p>
         </div>
       </details>
     </section>
@@ -243,7 +250,7 @@
 </main>
 
 <footer class="footer">
-  Pile Design Suite v3.1 · engine v2.7 (golden-parity verified against the Excel methodology) · Deployed free on Vercel · Developed by Eng. Wael Radwan
+  Pile Design Suite v3.2 · engine v2.7 (golden-parity verified against the Excel methodology) · Deployed free on Vercel · Developed by Eng. Wael Radwan
 </footer>
 
 <div id="report-overlay" hidden>

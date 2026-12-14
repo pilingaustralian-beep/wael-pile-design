@@ -87,9 +87,10 @@ def build_report(c, payload, study=None):
 
     quc_unit = set_.get("quc_unit", "MPa")
     toe_raw = set_.get("quc_toe", 0) or 0
-    method_name = {"rosenberg": "Rosenberg & Journeaux", "williams": "Williams & Pells",
+    method_name = {"min_all": "Comparative minimum — all methods computed, smallest adopted (Excel §4.2.2)",
+                   "rosenberg": "Rosenberg & Journeaux", "williams": "Williams & Pells",
                    "adhesion": "Simple Adhesion (α × q<sub>uc</sub>)"}.get(
-                      str(set_.get("rock_method", "rosenberg")).lower(), "Rosenberg & Journeaux")
+                      str(set_.get("rock_method", "min_all")).lower(), "Comparative minimum (Excel §4.2.2)")
 
     # ================================================== 1. design data ====
     b = [table(["Parameter", "Value", "Parameter", "Value"], [
@@ -148,6 +149,40 @@ def build_report(c, payload, study=None):
     seg_rows.append(["<b>Total</b>", "", "", "", "", f"<b>{_f(g['Qs'], 1)}</b>"])
     b.append(table(["Layer", "Type", "L<sub>s</sub> (m)", "A<sub>s</sub> (m²)", "Design equation", "Q<sub>s</sub> (kN)"], seg_rows))
     b.append(eq(f"<b>Q<sub>s</sub> = Σ Q<sub>s,i</sub> = {_f(g['Qs'], 2)} kN</b>  ({_f(g['Qs']/9.80665, 1)} t)"))
+
+    # v3.2: comparative-minimum mode (Excel 4.2.2) - show the method comparison
+    comp = [seg for seg in g["Segments"] if "Comparative" in seg["Formula"]]
+    if comp:
+        for seg in comp:
+            raw = seg["Formula"]
+            body = raw.split("): ", 1)[1] if "): " in raw else raw
+            adopted_raw = raw.split("-> min = ", 1)[1].replace(" kPa", "") if "-> min = " in raw else ""
+            try:
+                adopted_v = float(adopted_raw)
+            except ValueError:
+                adopted_v = None
+            rows = []
+            labels = {
+                "W&P": "Williams &amp; Pells — α·q<sub>uc</sub>·β (α = chart factor input)",
+                "Terzaghi": "Terzaghi adhesion — 0.4·(q<sub>uc</sub>/2)·β",
+                "R&amp;J 0.25": "Rosenberg &amp; Journeaux — 0.25·q<sub>uc</sub>·β (a=0.25, b=1.00)",
+                "R&J 0.25": "Rosenberg &amp; Journeaux — 0.25·q<sub>uc</sub>·β (a=0.25, b=1.00)",
+                "Engine Rosenberg": "Engine Rosenberg form — α·0.5·q<sub>uc</sub>·β (weak) / 0.05·q<sub>uc</sub>·β (hard)",
+            }
+            for part in body.split("->")[0].split("|"):
+                part = part.strip()
+                if "=" not in part:
+                    continue
+                name, val = [x.strip() for x in part.rsplit("=", 1)]
+                lbl = next((v for k, v in labels.items() if name.startswith(k)), _esc(name))
+                is_min = adopted_v is not None and abs(float(val) - adopted_v) < 0.05
+                rows.append([lbl, _esc(val), "← <b>adopted (minimum)</b>" if is_min else ""])
+            b.append(table([f"Socket friction comparison — layer '{_esc(seg['Layer'])}' (each candidate × β<sub>RQD</sub>)",
+                            "q<sub>s</sub> (kPa)", ""], rows))
+        b.append(note("Excel methodology §4.2.2 procedure: ALL published methods are computed and the "
+                      "<b>minimum</b> socket friction is adopted (worst case) — the same procedure that adopted "
+                      "q<sub>s</sub> = 0.300 N/mm² from the three compared values 0.361 / 0.300 / 0.375 N/mm². "
+                      "End bearing is independent of this comparison (N<sub>cr</sub> from RQD)."))
 
     b.append(eq(_pretty(c["toe_note"]) + f" = <b>{_f(g['Qb'], 2)} kN</b>"))
     b.append(note("N<sub>cr</sub> is read from the RQD (Rosenberg &amp; Journeaux) table adopted by the engine: "
@@ -340,16 +375,14 @@ def build_report(c, payload, study=None):
           "(Reese &amp; Matlock coefficients); Rosenberg &amp; Journeaux (1976) / Williams &amp; Pells (1980) rock-socket "
           "design charts; Vesic (1977) settlement distribution factors; IBC 2009."),
 
-        p("<b>Method statement:</b> Shaft friction and end bearing are computed per layer with the selected rock-socket "
-          "method (" + method_name + "); the α factor and RQD reduction β<sub>RQD</sub> follow the values entered from "
-          "the borehole data. Where several published methods were compared in the Excel methodology, the "
-          "<b>minimum</b> resulting capacity was adopted (worst case)."),
+        p("<b>Method statement:</b> Shaft friction and end bearing are computed per layer. In the comparative "
+          "socket mode ALL published methods (Williams &amp; Pells, Terzaghi adhesion, Rosenberg &amp; Journeaux) are "
+          "computed and the <b>minimum</b> resulting capacity is adopted (worst case) — the exact procedure of the "
+          "Excel methodology §4.2.2. The α factor and RQD reduction β<sub>RQD</sub> follow the values entered from "
+          "the borehole data."),
 
         p("<b>Units:</b> kN throughout; 1 t = 9.80665 kN (the legacy Excel sheet used 1 t = 10 kN, a ~2% difference in "
           "tonne display only - kN values are identical)."),
-
-        {"t": "sig", "prepared": f"Eng. Wael Radwan — Pile Design Suite (engine {c['engine']}, report web v3.1)",
-         "date": today},
     ])
 
     return {"project": _esc(proj.get("name", "—")), "job": _esc(proj.get("job_number", "—")),

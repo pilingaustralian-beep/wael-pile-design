@@ -54,10 +54,12 @@ ROCK_METHOD_EN = {
     "التصاق بسيط (α)": "Simple Adhesion (alpha)",
     "Williams & Pells": "Williams & Pells",
     "Rosenberg & Journeaux": "Rosenberg & Journeaux",
+    "مقارنة الطرق الثلاث (الأصغر)": "Comparative minimum (Excel 4.2.2)",
 }
 
 TYPE_MAP = {"sand": SoilType.SAND, "clay": SoilType.CLAY, "rock": SoilType.ROCK}
 ROCK_METHOD_MAP = {
+    "min_all": RockMethod.COMPARATIVE_MIN,
     "rosenberg": RockMethod.ROSENBERG_JOURNEAUX,
     "williams": RockMethod.WILLIAMS_PELLS,
     "adhesion": RockMethod.ADHESION,

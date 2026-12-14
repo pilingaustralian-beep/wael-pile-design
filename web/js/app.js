@@ -26,10 +26,10 @@ const TYPE_EN = { sand: "Sand", clay: "Clay", rock: "Rock" };
 const TYPE_TO_FILE = { sand: "رمل", clay: "طين", rock: "صخر" };
 const TYPE_FROM_FILE = { "رمل": "sand", "طين": "clay", "صخر": "rock",
                          sand: "sand", clay: "clay", rock: "rock" };
-const METHOD_TO_FILE = { adhesion: "Simple Adhesion (α)", williams: "Williams & Pells",
-                         rosenberg: "Rosenberg & Journeaux" };
-const METHOD_FROM_FILE = { "Simple Adhesion (α)": "adhesion", "Williams & Pells": "williams",
-                           "Rosenberg & Journeaux": "rosenberg" };
+const METHOD_TO_FILE = { min_all: "Comparative - minimum of all (Excel)", adhesion: "Simple Adhesion (α)",
+                         williams: "Williams & Pells", rosenberg: "Rosenberg & Journeaux" };
+const METHOD_FROM_FILE = { "Comparative - minimum of all (Excel)": "min_all", "Simple Adhesion (α)": "adhesion",
+                           "Williams & Pells": "williams", "Rosenberg & Journeaux": "rosenberg" };
 
 /* -------------------------------------------------------------- helpers ---- */
 function fmtForce(kn, decimals = 1) {
@@ -121,7 +121,7 @@ function applyPayload(p) {
   $("set-fos").value = s.fos_geotech ?? 2.5; $("set-nh").value = s.nh ?? 5;
   $("set-rho").value = s.rho_min ?? 0.4; $("set-socket").checked = !!s.socket_mode;
   $("set-quc-unit").value = s.quc_unit ?? "MPa"; $("set-quc-toe").value = s.quc_toe ?? 0;
-  $("set-rock-method").value = s.rock_method ?? "rosenberg";
+  $("set-rock-method").value = s.rock_method ?? "min_all";
   layers = (p.layers || []).map(l => ({ ...l }));
   renderLayers();
 }
@@ -133,11 +133,11 @@ const SAMPLE = {
   loads: { vertical: 1800, tension: 294, horizontal: 0 },
   reinf: { bar_dia: 16, num_bars: 10, stirrup_dia: 8, stirrup_sp: 150 },
   settings: { fcu: 40, fy: 460, fos_geotech: 2.5, nh: 5, rho_min: 0.4, socket_mode: true,
-              quc_unit: "MPa", quc_toe: 1.59, rock_method: "adhesion" },
+              quc_unit: "MPa", quc_toe: 1.59, rock_method: "min_all" },
   layers: [
     { name: "Sandy Fill", type: "sand", top: 0, bottom: 2, gamma: 17, strength: 28, coef: 50, es: 15000, alpha_rock: null, rqd: null },
     { name: "Firm Clay", type: "clay", top: 2, bottom: 5.2, gamma: 18, strength: 60, coef: 0.65, es: 18000, alpha_rock: null, rqd: null },
-    { name: "Weak Rock (Socket)", type: "rock", top: 5.2, bottom: 12, gamma: 24, strength: 1.5, coef: 30, es: 200000, alpha_rock: 0.2, rqd: 0.9 },
+    { name: "Weak Rock (Socket)", type: "rock", top: 5.2, bottom: 12, gamma: 24, strength: 1.5, coef: 30, es: 200000, alpha_rock: 0.4, rqd: 0.9 },
   ],
 };
 
@@ -153,7 +153,7 @@ function exportProject() {
              stirrup_dia: p.reinf.stirrup_dia, stirrup_sp: p.reinf.stirrup_sp },
     settings: { socket_mode: p.settings.socket_mode, fos_geotech: p.settings.fos_geotech,
                 nh: p.settings.nh, rho_min: p.settings.rho_min, quc_unit: p.settings.quc_unit,
-                rock_method_ui: METHOD_TO_FILE[p.settings.rock_method] || "Rosenberg & Journeaux",
+                rock_method_ui: METHOD_TO_FILE[p.settings.rock_method] || "Comparative - minimum of all (Excel)",
                 quc_toe: p.settings.quc_toe, force_unit: "طن (t)" },
     layers: p.layers.map(l => ({ Name: l.name, Type: TYPE_TO_FILE[l.type] || "رمل",
       "Top Depth": l.top, "Bottom Depth": l.bottom, Gamma: l.gamma,
@@ -183,7 +183,7 @@ function importProject(file) {
         settings: { fcu: d.loads?.fcu, fy: d.loads?.fy, fos_geotech: d.settings?.fos_geotech,
                     nh: d.settings?.nh, rho_min: d.settings?.rho_min, socket_mode: d.settings?.socket_mode,
                     quc_unit: d.settings?.quc_unit, quc_toe: d.settings?.quc_toe,
-                    rock_method: METHOD_FROM_FILE[d.settings?.rock_method_ui] || "rosenberg" },
+                    rock_method: METHOD_FROM_FILE[d.settings?.rock_method_ui] || "min_all" },
         layers: (d.layers || []).map(l => ({ name: l.Name, type: TYPE_FROM_FILE[l.Type] || "sand",
           top: l["Top Depth"], bottom: l["Bottom Depth"], gamma: l.Gamma,
           strength: l["Phi/Cu/quc"], coef: l["Nq/Alpha/Nc"], es: l.Es,
@@ -489,16 +489,39 @@ function reportBlock(b) {
     case "note": return `<div class="rp-note">${b.html}</div>`;
     case "verdict": return `<div class="rp-verdict ${b.pass ? "pass" : "fail"}">${b.pass ? "✓" : "✗"} ${b.text}</div>`;
     case "table": return `<div class="table-scroll"><table class="rp-table"><thead><tr>${b.head.map(h => `<th>${h}</th>`).join("")}</tr></thead><tbody>${b.rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
-    case "sig": return `<div class="rp-sig">
-        <div><span>Prepared by</span><div class="sig-name">${b.prepared}</div><em>Date: ${b.date}</em></div>
-        <div><span>Checked by</span><div class="sig-line"></div><em>Name / Signature</em></div>
-        <div><span>Approved by</span><div class="sig-line"></div><em>Name / Signature</em></div>
-      </div>`;
     default: return "";
   }
 }
 
-function renderReport(d) {
+/* v3.2: capture the on-screen figures (pile profile/section SVGs + Plotly
+   moment, capacity and interaction charts) as embedded images so the printed
+   report carries the drawings. */
+async function captureFigures() {
+  const figs = [];
+  [["svg-profile", "Longitudinal profile — soil strata, pile, rock socket and water table"],
+   ["svg-section", "Pile cross-section — reinforcement cage, cover and links"],
+  ].forEach(([id, cap]) => {
+    const host = document.getElementById(id);
+    const svg = host && host.querySelector("svg");
+    if (svg) figs.push({ cap, svg: svg.outerHTML });
+  });
+  for (const [id, cap] of [
+    ["contrib-chart", "Ultimate capacity breakdown — shaft friction Qs vs end bearing Qb"],
+    ["moment-chart", "Bending moment and shear distribution vs depth (Reese–Matlock)"],
+    ["nm-chart", "Axial load – moment (N–M) interaction envelope with the design point"],
+  ]) {
+    const gd = document.getElementById(id);
+    if (gd && gd.data && gd.data.length) {
+      try {
+        const url = await Plotly.toImage(gd, { format: "png", width: 760, height: 420, scale: 2 });
+        figs.push({ cap, png: url });
+      } catch (e) { /* chart not rendered — skip */ }
+    }
+  }
+  return figs;
+}
+
+function renderReport(d, figs) {
   const r = d.report;
   const res = d.results;
   let html = `
@@ -507,7 +530,7 @@ function renderReport(d) {
       <div class="rp-cover-sub">Detailed Calculation Report — for Consultant Review &amp; Authority Approval</div>
       <table class="rp-meta"><tbody>
         <tr><td>Project</td><td>${r.project}</td><td>Report date</td><td>${r.date}</td></tr>
-        <tr><td>Job No.</td><td>${r.job}</td><td>Engine / Web app</td><td>${r.engine ?? "v2.7"} / web v3.1</td></tr>
+        <tr><td>Job No.</td><td>${r.job}</td><td>Prepared by</td><td>Eng. Wael Radwan</td></tr>
         <tr><td>Headline result</td><td colspan="3">Q<sub>u</sub> = <b>${fmt(res.Qu, 1)} kN</b> · FoS = <b>${res.FoS.toFixed(3)}</b>
             (required ≥ ${res.FoS_required.toFixed(2)}) · settlement ${res.settlement_mm.toFixed(1)} mm ·
             overall verdict: <b class="${res.overall_pass ? "rp-green" : "rp-red"}">${res.overall_pass ? "ADEQUATE" : "NOT ADEQUATE"}</b></td></tr>
@@ -515,10 +538,20 @@ function renderReport(d) {
             Rosenberg &amp; Journeaux (1976) · Williams &amp; Pells (1980) · IBC 2009</td></tr>
       </tbody></table>
     </div>`;
-  r.sections.forEach(s => {
-    html += `<section class="rp-sec"><h2>${s.num}. ${s.title}</h2>` +
-      s.blocks.map(reportBlock).join("") + `</section>`;
-  });
+  // v3.2: insert the drawings section before the closing notes, renumber
+  const secs = r.sections.map(s => ({ ...s }));
+  if (figs && figs.length) {
+    const ni = secs.findIndex(s => s.title.startsWith("Notes"));
+    secs.splice(ni === -1 ? secs.length : ni, 0, { fig: true, title: "Design Drawings & Diagrams" });
+  }
+  secs.forEach((s, i) => { s.num = i + 1; });
+  const figHtml = (figs || []).map(f => f.svg
+    ? `<div class="rp-fig">${f.svg}</div><div class="rp-figcap">${f.cap}</div>`
+    : `<div class="rp-fig"><img src="${f.png}" alt=""></div><div class="rp-figcap">${f.cap}</div>`).join("");
+  html += secs.map(s => s.fig
+    ? `<section class="rp-sec"><h2>${s.num}. ${s.title}</h2>${figHtml}</section>`
+    : `<section class="rp-sec"><h2>${s.num}. ${s.title}</h2>${s.blocks.map(reportBlock).join("")}</section>`
+  ).join("");
   $("report-sheet").innerHTML = html;
   $("report-overlay").hidden = false;
   document.body.style.overflow = "hidden";
@@ -528,9 +561,11 @@ async function runReport() {
   const btn = $("btn-report");
   btn.disabled = true; btn.innerHTML = `<span class="spin"></span> Building report…`;
   try {
+    if (!lastResult) await runCalculate();   // figures + screen numbers must exist first
     const data = await callApi("report", { study: lastStudy });
     lastReport = data;
-    renderReport(data);
+    const figs = await captureFigures();
+    renderReport(data, figs);
   } catch (err) { showError(err.message); }
   btn.disabled = false; btn.textContent = "Full Report";
 }

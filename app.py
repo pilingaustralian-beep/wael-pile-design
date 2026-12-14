@@ -135,7 +135,7 @@ initial_values = {
     "nh": 5.0,   # Subgrade modulus (MN/m³)
     "rho_min_ui": 0.4,    # min reinforcement ratio % - BS 8110-1:1997 cl.3.12.5.3 baseline (0.4%); governing = max(baseline, calculated)
     "quc_unit": "MPa",    # units of rock UCS input (v2.5); library values are MPa
-    "rock_method_ui": "Rosenberg & Journeaux",
+    "rock_method_ui": "Comparative - minimum of all (Excel)",
     "quc_toe": 0.0,       # v2.6: optional separate toe UCS for end bearing (same unit as quc_unit)
     "force_unit": "طن (t)"  # v2.6: display units for forces in results
 }
@@ -267,8 +267,8 @@ def sync_data(data):
         if q_unit in ("MPa", "kPa", "kg/cm²"):
             st.session_state.quc_unit = q_unit
         # v2.5.1: persist the rock socket method with the project too
-        rm_ui = data["settings"].get("rock_method_ui", "Rosenberg & Journeaux")
-        if rm_ui in ("Rosenberg & Journeaux", "Williams & Pells", "Simple Adhesion (α)"):
+        rm_ui = data["settings"].get("rock_method_ui", "Comparative - minimum of all (Excel)")
+        if rm_ui in ("Comparative - minimum of all (Excel)", "Rosenberg & Journeaux", "Williams & Pells", "Simple Adhesion (α)"):
             st.session_state.rock_method_ui = rm_ui
         # v2.6: toe UCS override + force display units
         st.session_state.quc_toe = float(data["settings"].get("quc_toe", 0.0))
@@ -318,7 +318,7 @@ def get_download_data():
         "geometry": {"dia": st.session_state.dia, "length": st.session_state.length, "cut_off": st.session_state.cut_off, "ground_lvl": st.session_state.ground_lvl, "gwt": st.session_state.gwt},
         "loads": {"p_vertical": st.session_state.p_vertical, "p_tension": st.session_state.p_tension, "p_horizontal": st.session_state.p_horizontal, "allowable_deflection": st.session_state.allowable_deflection, "fcu": st.session_state.fcu, "fy": st.session_state.fy},
         "reinf": {"bar_dia": st.session_state.bar_dia, "bar_num": st.session_state.bar_num, "stirrup_dia": st.session_state.stirrup_dia, "stirrup_sp": st.session_state.stirrup_sp},
-        "settings": {"socket_mode": st.session_state.socket_mode, "fos_geotech": st.session_state.fos_geotech, "nh": st.session_state.nh, "rho_min": st.session_state.rho_min_ui, "quc_unit": st.session_state.quc_unit, "rock_method_ui": st.session_state.get("rock_method_ui", "Rosenberg & Journeaux"), "quc_toe": st.session_state.get("quc_toe", 0.0), "force_unit": st.session_state.get("force_unit", "طن (t)")},
+        "settings": {"socket_mode": st.session_state.socket_mode, "fos_geotech": st.session_state.fos_geotech, "nh": st.session_state.nh, "rho_min": st.session_state.rho_min_ui, "quc_unit": st.session_state.quc_unit, "rock_method_ui": st.session_state.get("rock_method_ui", "Comparative - minimum of all (Excel)"), "quc_toe": st.session_state.get("quc_toe", 0.0), "force_unit": st.session_state.get("force_unit", "طن (t)")},
         "layers": st.session_state.layers_df.to_dict(orient="records")
     }
     return json.dumps(data, indent=4)
@@ -343,9 +343,9 @@ st.sidebar.number_input("Toe UCS for End Bearing (optional)", 0.0, 25000.0, key=
 st.sidebar.selectbox("Force Units in Results", ["طن (t)", "kN", "الاثنان (t + kN)"], key="force_unit", help="v2.6: display units for capacities and loads in the Analysis and Report tabs. Conversion uses 1 t = 9.80665 kN. Note: the Excel sheet divides by 10, so its ton values are ~2% lower than the exact conversion.")
 st.sidebar.selectbox(
     "Rock Socket Method",
-    ["Rosenberg & Journeaux", "Williams & Pells", "Simple Adhesion (α)"],
+    ["Comparative - minimum of all (Excel)", "Rosenberg & Journeaux", "Williams & Pells", "Simple Adhesion (α)"],
     key="rock_method_ui",
-    help="Method for rock side friction in socket layers."
+    help="Rock side friction in socket layers. The comparative mode (default, Excel methodology §4.2.2) computes ALL published methods - Williams & Pells (α·quc·β), Terzaghi adhesion (0.4·½quc·β), Rosenberg & Journeaux (0.25·quc·β) and the engine's Rosenberg form - and adopts the MINIMUM (worst case), exactly as the Excel sheet compared 0.361 / 0.300 / 0.375 N/mm² and adopted 0.300. End bearing is independent (Ncr from RQD)."
 )
 
 st.sidebar.divider()
@@ -697,8 +697,10 @@ with tab4:
             Ks_val = 1.0
 
         # Map UI rock method to enum
-        rm_ui = st.session_state.get("rock_method_ui", "Rosenberg & Journeaux")
-        if "Williams" in rm_ui:
+        rm_ui = st.session_state.get("rock_method_ui", "Comparative - minimum of all (Excel)")
+        if "Comparative" in rm_ui:
+            rock_m = RockMethod.COMPARATIVE_MIN
+        elif "Williams" in rm_ui:
             rock_m = RockMethod.WILLIAMS_PELLS
         elif "Adhesion" in rm_ui or "التصاق" in rm_ui:
             rock_m = RockMethod.ADHESION
