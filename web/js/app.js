@@ -114,7 +114,7 @@ function applyPayload(p) {
   $("load-vertical").value = ld.vertical ?? 0; $("load-tension").value = ld.tension ?? 0;
   $("load-horizontal").value = ld.horizontal ?? 0;
   const r = p.reinf || {};
-  $("reinf-bar-dia").value = r.bar_dia ?? 16; $("reinf-num").value = r.num_bars ?? 12;
+  $("reinf-bar-dia").value = r.bar_dia ?? 16; $("reinf-num").value = r.num_bars ?? 10;
   $("reinf-stirrup-dia").value = r.stirrup_dia ?? 8; $("reinf-stirrup-sp").value = r.stirrup_sp ?? 150;
   const s = p.settings || {};
   $("set-fos").value = s.fos_geotech ?? 2.5; $("set-nh").value = s.nh ?? 5;
@@ -130,7 +130,7 @@ const SAMPLE = {
   project: { name: "Excel Reference - Pile 600x8m", job_number: "J-2026-001" },
   geometry: { dia: 600, length: 8.0, cut_off: 0, ground: 0, gwt: -1.9, cover: 75 },
   loads: { vertical: 1800, tension: 294, horizontal: 0 },
-  reinf: { bar_dia: 16, num_bars: 12, stirrup_dia: 8, stirrup_sp: 150 },
+  reinf: { bar_dia: 16, num_bars: 10, stirrup_dia: 8, stirrup_sp: 150 },
   settings: { fcu: 40, fy: 460, fos_geotech: 2.5, nh: 5, rho_min: 0.8, socket_mode: true,
               quc_unit: "MPa", quc_toe: 1.59, rock_method: "adhesion" },
   layers: [
