@@ -320,6 +320,8 @@ const PLOT_LAYOUT = {
 };
 
 function renderStudy(d) {
+  $("study-chart").hidden = false;
+  $("study-note").hidden = false;
   $("study-note").textContent = d.note;
   const rows = d.rows;
   const tbl = `<table class="data-table"><thead><tr>
