@@ -83,7 +83,7 @@ function renderLayers() {
     });
   });
   body.querySelectorAll(".del").forEach(el => {
-    el.addEventListener("click", () => { layers.splice(+el.dataset.del, 1); renderLayers(); });
+    el.addEventListener("click", () => { layers.splice(+el.dataset.del, 1); renderLayers(); scheduleStudyRefresh(); });
   });
 }
 
@@ -224,17 +224,35 @@ async function runCalculate() {
   btn.disabled = false; btn.textContent = "Calculate";
 }
 
-async function runStudy() {
+async function runStudy(silent) {
   const btn = $("btn-study");
-  btn.disabled = true; btn.innerHTML = `<span class="spin"></span> Scanning lengths…`;
+  if (!silent) { btn.disabled = true; btn.innerHTML = `<span class="spin"></span> Scanning lengths…`; }
   try {
     const data = await callApi("length_study");
     lastStudy = data;
     if (!lastResult) $("results-area").hidden = false, $("placeholder").hidden = true;
     renderStudy(data);
   } catch (err) { showError(err.message); }
-  btn.disabled = false; btn.textContent = "Length study";
+  if (!silent) { btn.disabled = false; btn.textContent = "Length study"; }
 }
+
+/* v3.2.1: the length study (and any visible study table) used to stay stale
+   when the user edited an input afterwards (e.g. the required FoS). Now any
+   input change re-runs the study automatically (debounced) while its panel
+   is visible, so "required ≥ x" always matches the settings on screen. */
+let studyTimer = null;
+function scheduleStudyRefresh() {
+  const body = $("study-body");
+  if (!lastStudy || !body || body.hidden) return;
+  clearTimeout(studyTimer);
+  studyTimer = setTimeout(() => runStudy(true), 800);
+}
+document.addEventListener("input", e => {
+  if (e.target instanceof Element && e.target.matches("input, select")) scheduleStudyRefresh();
+});
+document.addEventListener("change", e => {
+  if (e.target instanceof Element && e.target.matches("input, select")) scheduleStudyRefresh();
+});
 
 function showError(msg) {
   $("placeholder").hidden = true;

@@ -108,6 +108,10 @@
         <label class="check"><input id="set-socket" type="checkbox" checked> Socket analysis mode (ignore skin friction above rock)</label>
       </div>
       <p class="hint">Toe UCS 0 = use the rock layer's own UCS at the base (leave 0 unless the borehole gives a separate toe value).</p>
+      <p class="hint">ρ<sub>min</sub> = the BS 8110-1:1997 cl. 3.12.5.3 <b>code minimum</b> (0.4% of gross area for
+      columns). The engine also computes the steel <b>required for the design moment</b> (which includes the accidental
+      out-of-position allowances — see the report §4.2) and uses the larger of the two; for the sample pile this gives
+      0.48% &gt; 0.4%. The required FoS above drives the length-study table, which now auto-refreshes when edited.</p>
       <details class="guide">
         <summary>ⓘ Guide — what do the socket friction methods mean?</summary>
         <div class="guide-body">

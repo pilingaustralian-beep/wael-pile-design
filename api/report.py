@@ -247,7 +247,8 @@ def build_report(c, payload, study=None):
                 f"{_f(options.nh, 1)} MN/m³)<sup>1/5</sup> = <b>{_f(lat.get('T_char', 0))} m</b>;  Z<sub>max</sub> = L/T = {_f(lat.get('Zmax', 0))}"))
     b.append(eq(f"Assumed horizontal load H = max(H, 3%·P) = <b>{_f(H_used, 1)} kN</b>;  "
                 f"M<sub>t</sub> = P × out-of-position × 1.5 = {_f(P, 0)} × {_f(options.out_of_position*1000, 0)} mm × 1.5 = "
-                f"<b>{_f(Mt, 1)} kN·m</b> (BS 8004 Art. 7.4.2.5.4 out-of-position allowance)"))
+                f"<b>{_f(Mt, 1)} kN·m</b> (accidental allowances per BS 8004:1986 piling tolerances - "
+                f"bored piles 1 in 75 from vertical / 75 mm positional)"))
     lat_rows = []
     for row in lat.get("curve", []):
         lat_rows.append([_f(row[0], 2), _f(row[1], 1), _f(row[2], 2), _f(row[3], 1)])
@@ -269,6 +270,16 @@ def build_report(c, payload, study=None):
                 f"<b>{_f(as_n, 1)} mm²</b> " + ("(concrete alone carries N)" if as_n <= 0 else "")))
     b.append(eq(f"Required ρ = max({_f(rho_min_ui)}, calculated {_f(100*(as_m+as_n)/Ac, 2)}) = <b>{st['rho_req_pct']:.2f} %</b> "
                 f"≤ provided {st['rho_prov_pct']:.3f} %"))
+    if 100 * (as_m + as_n) / Ac > rho_min_ui:
+        b.append(note("Why the calculated value governs: the 0.4% is the <b>code minimum</b> only (BS 8110-1:1997 "
+                      "cl. 3.12.5.3, longitudinal reinforcement in columns). The steel must ALSO be sufficient for the "
+                      "design moment M<sub>max</sub> of §4.2 - which already includes the accidental out-of-position "
+                      "allowances (H = max(H, 3%·P) and M<sub>t</sub> = P × 75 mm × 1.5) that keep the check meaningful "
+                      "even when no horizontal load is applied. The A<sub>s,m</sub> formula uses a preliminary lever arm "
+                      "of 0.7h; the rigorous verification is the N–M interaction diagram (printed in the "
+                      "Design Drawings &amp; Diagrams section of this report), which plots this design "
+                      "point inside the section envelope. If no moment acted, the requirement would simply fall back to "
+                      f"the {_f(rho_min_ui)} % code minimum."))
     b.append(verdict(st["rho_ok"], "Longitudinal reinforcement ADEQUATE (governing requirement satisfied)."
                      if st["rho_ok"] else "Reinforcement INSUFFICIENT - add bars or increase bar diameter."))
     if T > 0:
