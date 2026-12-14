@@ -322,6 +322,7 @@ const PLOT_LAYOUT = {
 };
 
 function renderStudy(d) {
+  $("btn-study-toggle").hidden = false;
   $("study-body").hidden = false;
   $("btn-study-toggle").textContent = "Hide ▴";
   $("study-chart").hidden = false;
