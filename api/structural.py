@@ -170,23 +170,29 @@ def generate_interaction_diagram(D_mm, fcu, fy, n_bars, bar_dia_mm, cover_mm):
             # Circular segment from top
             alpha = math.acos((r - h) / r)
             area_conc = r**2 * alpha - (r - h) * math.sqrt(2 * r * h - h**2)
-            # CG of segment from center
-            if area_conc > 1e-6:
-                y_conc = (4 * r * (math.sin(alpha)**3)) / (3 * (2 * alpha - math.sin(2 * alpha))) - (r - h) * 0  
-                # Distance from geometric center toward compression face
-                y_conc = (r**2 * (math.sin(alpha)**3) * 4 / 3) / area_conc if area_conc > 0 else 0
-                # y_conc measured from center, positive toward compression (top)
-                y_from_top = r - y_conc
-                y_conc = r - y_from_top  # keep consistent: from center
-            else:
-                y_conc = 0.0
+            # v3.2.3 BUG FIX: CG of a circular segment measured from the section
+            # centre TOWARD the compression (top) face is
+            #   y_c = 4r·sin³α / (3·(2α − sin2α))
+            # The old code computed this correctly and then OVERWROTE it with
+            # (r²·(4/3)·sin³α)/area - a dimensionally-plausible but wrong
+            # expression (~0.9 mm for a half section instead of ~127 mm), which
+            # crushed the concrete moment contribution ~5x (max envelope M was
+            # ~102 kN·m instead of ~400+ for the reference section).
+            y_conc = (4 * r * math.sin(alpha)**3) / (3 * (2 * alpha - math.sin(2 * alpha))) \
+                if area_conc > 1e-6 else 0.0
         else:
-            # More than half
-            h_comp = 2 * r - h  # remaining tension side height
-            alpha = math.acos((r - h_comp) / r) if h_comp < 2 * r else 0
-            area_small = r**2 * alpha - (r - h_comp) * math.sqrt(max(2 * r * h_comp - h_comp**2, 0))
+            # More than half: compression region = full circle minus the
+            # tension-side bottom segment of height h_t = 2r - h.
+            # CG by first moments about the centre (positive toward top):
+            #   0·A_total = A_conc·y_conc + A_small·(−y_small)  ->  y_conc = A_small·y_small/A_conc
+            h_t = 2 * r - h  # remaining tension-side height
+            alpha_t = math.acos((r - h_t) / r) if 0 < h_t < 2 * r else 0.0
+            area_small = r**2 * alpha_t - (r - h_t) * math.sqrt(max(2 * r * h_t - h_t**2, 0))
             area_conc = math.pi * r**2 - area_small
-            y_conc = 0.0  # approximation for deep NA
+            y_small = (4 * r * math.sin(alpha_t)**3) / (3 * (2 * alpha_t - math.sin(2 * alpha_t))) \
+                if area_small > 1e-6 else 0.0
+            # y_conc (positive toward top) = +A_small·y_small / A_conc
+            y_conc = (area_small * y_small) / area_conc if area_conc > 1e-6 else 0.0
             
         Fc = 0.45 * fcu * area_conc
         Mc = Fc * y_conc  # moment about center

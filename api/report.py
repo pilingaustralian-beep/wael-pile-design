@@ -222,7 +222,8 @@ def build_report(c, payload, study=None):
                 "adopted for bored piles (BS 8004:1986 practice)."
                 if st["concrete_stress_ok"] else "Concrete working stress EXCEEDS 0.25 fcu - increase diameter or concrete grade."),
         eq(f"Ultimate stress: 1.5·P / A<sub>c</sub> = <b>{1.5*st['working_stress_mpa']:.3f} N/mm²</b> ≤ {_f(st['allowable_stress_mpa'], 1)} N/mm² "
-           + ("<b>OK</b>" if 1.5*st["working_stress_mpa"] <= st["allowable_stress_mpa"] else "- <b>EXCEEDS</b>")),
+           + ("<b>OK</b>" if 1.5*st["working_stress_mpa"] <= st["allowable_stress_mpa"] else "- <b>EXCEEDS</b>")
+           + " (additional conservative check beyond the 0.25·f<sub>cu</sub> service limit)"),
 
         p("<b>4.1 Ultimate axial capacity - BS 8110:1997 Eq. 38</b> (net concrete area):"),
         eq(f"N = 0.4 f<sub>cu</sub>·A<sub>c</sub> + 0.8 f<sub>y</sub>·A<sub>s</sub>   (Eq 38, BS 8110:1997)"),
@@ -249,6 +250,10 @@ def build_report(c, payload, study=None):
                 f"M<sub>t</sub> = P × out-of-position × 1.5 = {_f(P, 0)} × {_f(options.out_of_position*1000, 0)} mm × 1.5 = "
                 f"<b>{_f(Mt, 1)} kN·m</b> (accidental allowances per BS 8004:1986 piling tolerances - "
                 f"bored piles 1 in 75 from vertical / 75 mm positional)"))
+    b.append(note("Design envelope: the out-of-position moment may act in <b>either</b> direction, so the tabulated "
+                  "moment is M(z) = |F<sub>m</sub>|·H·T + M<sub>t</sub> - the accidental moment always <b>adds</b> to "
+                  "the magnitude of the lateral-load moment (worst case at the pile head: 0.93·H·T + M<sub>t</sub>). "
+                  "Shear values shown are indicative (coefficient table, not used in design checks)."))
     lat_rows = []
     for row in lat.get("curve", []):
         lat_rows.append([_f(row[0], 2), _f(row[1], 1), _f(row[2], 2), _f(row[3], 1)])
@@ -315,12 +320,12 @@ def build_report(c, payload, study=None):
           "(Vesic-type distribution):"),
         eq(f"Q<sub>wp</sub> = P × (Q<sub>b</sub>/Q<sub>u</sub>) = {_f(P, 0)} × {_f(g['tip_ratio'], 3)} = <b>{_f(g['Qb_service'], 1)} kN</b>;  "
            f"Q<sub>ws</sub> = P − Q<sub>wp</sub> = <b>{_f(g['Qs_service'], 1)} kN</b>"),
-        eq(f"S<sub>1</sub> (shaft shortening) = (Q<sub>wp</sub> + 0.5·Q<sub>ws</sub>)·L / (A<sub>p</sub>·E<sub>p</sub>) = "
-           f"({_f(g['Qb_service'], 1)} + 0.5×{_f(g['Qs_service'], 1)}) × {_f(g['total_L'])} / ({_f(g['Ab_m2'], 4)} × "
-           f"{_f(g['Ep_mpa']*1000, 0)} kPa) × 1000 = <b>{g['Settlement_s1']:.2f} mm</b>"),
+        eq(f"S<sub>1</sub> (shaft shortening, real axial-force diagram) = [P·L<sub>ign</sub> + (Q<sub>wp</sub> + 0.5·Q<sub>ws</sub>)·L<sub>fric</sub>] / (A<sub>p</sub>·E<sub>p</sub>) = "
+           f"({_f(P, 0)}×{_f(g['total_L'] - g['L_fric'], 1)} + ({_f(g['Qb_service'], 1)} + 0.5×{_f(g['Qs_service'], 1)}) × {_f(g['L_fric'], 1)}) / "
+           f"({_f(g['Ab_m2'], 4)} × {_f(g['Ep_mpa']*1000, 0)} kPa) × 1000 = <b>{g['Settlement_s1']:.2f} mm</b>"),
         eq(f"S<sub>2</sub> (tip, Poulos) = 0.55 × q<sub>wp</sub>·D / E<sub>s,tip</sub> = 0.55 × {_f(qb_s, 0)} × {_f(g['D_m'], 2)} / "
            f"{_f(g['Es_tip'], 0)} × 1000 = <b>{g['Settlement_s2']:.2f} mm</b>"),
-        eq(f"S<sub>3</sub> (shaft friction, Poulos) = 0.3 × τ<sub>s</sub>·D / E<sub>s,fric</sub> = 0.3 × {_f(tau_s, 1)} × "
+        eq(f"S<sub>3</sub> (shaft friction, Poulos-type) = 3.0 × τ<sub>s</sub>·D / E<sub>s,fric</sub> = 3.0 × {_f(tau_s, 1)} × "
            f"{_f(g['D_m'], 2)} / {_f(g['avg_Es'], 0)} × 1000 = <b>{g['Settlement_s3']:.2f} mm</b>"),
         eq(f"<b>Total anticipated settlement S = S<sub>1</sub> + S<sub>2</sub> + S<sub>3</sub> = {g['Settlement']:.2f} mm</b>"),
         note("These figures are calculated using the data available from the soil report; the actual conditions may vary "

@@ -217,6 +217,7 @@ def calculate_layered_bearing(layers: list[SoilLayer], pile: PileGeometry, loads
     #                 skin friction (socket-ignored layers excluded) -> governs s3
     Es_friction_sum = 0.0
     Es_friction_L = 0.0
+    L_fric = 0.0   # v3.2.3: length of the layers that actually carry shaft friction
     for layer in layers:
         if getattr(layer, 'ignore_skin_friction', False):
             continue
@@ -226,6 +227,7 @@ def calculate_layered_bearing(layers: list[SoilLayer], pile: PileGeometry, loads
             es_layer = getattr(layer, 'Es', 25000.0) or 25000.0
             Es_friction_sum += es_layer * (l_b - l_t)
             Es_friction_L += (l_b - l_t)
+            L_fric += (l_b - l_t)
     Es_friction = Es_friction_sum / Es_friction_L if Es_friction_L > 0 else avg_Es
     Es_tip = toe_Es if toe_Es else Es_friction
 
@@ -238,14 +240,26 @@ def calculate_layered_bearing(layers: list[SoilLayer], pile: PileGeometry, loads
     Qb_service = P_service * tip_ratio
     Qs_service = P_service * (1.0 - tip_ratio)
 
-    s1 = (Qb_service + 0.5 * Qs_service) * total_L / (Ab * Ep) * 1000.0 if Ab * Ep > 0 else 0.0
+    # v3.2.3: shaft shortening must follow the REAL axial force diagram. In
+    # socket mode the friction-ignored overburden carries the full service load
+    # P_service (constant), and the force ramps P_service -> Qb_service over the
+    # friction-carrying length only:
+    #   s1 = [P_service·(L−L_fric) + (Qb_service + 0.5·Qs_service)·L_fric] / (Ab·Ep)
+    # With no socket mode L_fric = L and this reduces to the classic linear form.
+    L_fric_eff = L_fric if L_fric > 0 else total_L
+    s1 = (P_service * (total_L - L_fric_eff) + (Qb_service + 0.5 * Qs_service) * L_fric_eff) \
+        / (Ab * Ep) * 1000.0 if Ab * Ep > 0 else 0.0
     qb = Qb_service / Ab if Ab > 0 else 0.0
     s2 = (qb * D_m / Es_tip) * 0.55 * 1000.0 if Es_tip > 0 else 0.0
     # v2.5 CRITICAL FIX: the old s3 formula was wrong by ~1000/D (it showed
-    # ~900 mm instead of ~0.5-1 mm for a 600 mm pile). Correct Poulos-type form:
-    #   s3 = 0.3 * tau * D / Es   [m]  ->  x1000 = mm,  tau = Qs/(pi*D*L)
+    # ~900 mm instead of ~0.5-1 mm for a 600 mm pile). Poulos-type form:
+    #   s3 = C_s * tau * D / Es   [m]  ->  x1000 = mm,  tau = Qs/(pi*D*L)
+    # v3.2.3 FIX: the shaft coefficient was 0.3 - a decimal slip (the v2.5 note
+    # itself expected ~0.5-1 mm for a 600 mm pile, which needs C_s = O(3)).
+    # Poulos-type shaft-settlement coefficients are 2-4 (Iws ~ 2+0.35·sqrt(L/D),
+    # Poulos & Davis 1980); the conservative constant C_s = 3.0 is adopted.
     tau_s = Qs_service / (math.pi * D_m * total_L) if total_L > 0 else 0.0
-    s3 = 0.3 * tau_s * D_m / Es_friction * 1000.0 if Es_friction > 0 else 0.0
+    s3 = 3.0 * tau_s * D_m / Es_friction * 1000.0 if Es_friction > 0 else 0.0
     total_settlement = s1 + s2 + s3
 
     Qu_comp = total_Qs_comp + Qb
@@ -282,6 +296,7 @@ def calculate_layered_bearing(layers: list[SoilLayer], pile: PileGeometry, loads
         "FoS_tension": fos_tension_actual,
         "L_eff": l_eff,
         "As_eff": as_eff,
+        "L_fric": L_fric_eff,
         "Segments": segments_summary,
         "ToeNote": toe_note,
         "avg_Es": Es_friction,

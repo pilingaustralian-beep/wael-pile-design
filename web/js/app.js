@@ -395,12 +395,15 @@ function drawCharts(d) {
 
   // N-M interaction
   const nm = st.nm_diagram;
+  const Pv = num("load-vertical");
   Plotly.react("nm-chart", [
     { x: nm.M, y: nm.N, mode: "lines", name: "Capacity envelope",
       line: { color: "#dc2626", width: 2, dash: "dash" }, fill: "tozeroy",
       fillcolor: "rgba(220,38,38,.05)" },
-    { x: [st.Mmax_knm], y: [num("load-vertical")], mode: "markers", name: "Design point",
+    { x: [st.Mmax_knm], y: [Pv], mode: "markers", name: "Design point (P, service)",
       marker: { size: 12, color: "#2563eb" } },
+    { x: [st.Mmax_knm], y: [1.5 * Pv], mode: "markers", name: "Factored point (1.5P, ULS)",
+      marker: { size: 12, color: "#7c3aed", symbol: "diamond" } },
   ], { ...PLOT_LAYOUT, height: 320,
       xaxis: { ...PLOT_LAYOUT.xaxis, title: { text: "Moment M (kN·m)" } },
       yaxis: { ...PLOT_LAYOUT.yaxis, title: { text: "Axial load N (kN)" } },
@@ -410,7 +413,7 @@ function drawCharts(d) {
   if (d.lateral?.curve?.length) {
     const z = d.lateral.curve.map(c => c[0]);
     Plotly.react("moment-chart", [
-      { x: d.lateral.curve.map(c => c[1]), y: z, mode: "lines", name: "Moment (kN·m)",
+      { x: d.lateral.curve.map(c => c[1]), y: z, mode: "lines", name: "M envelope (kN·m)",
         line: { color: "#dc2626", width: 2.5 } },
       { x: d.lateral.curve.map(c => c[3]), y: z, mode: "lines", name: "Shear (kN)", yaxis: "y2",
         line: { color: "#2563eb", width: 2, dash: "dot" } },

@@ -28,6 +28,10 @@ FREE_HEAD_COEFFS = {
 }
 
 # Coefficients for Fixed-Head
+# NOTE v3.2.3: the Fs (shear) column is NOT consistent with dFm/d(z/T) - statics
+# requires V = dM/dz for a beam loaded only at the head. The displayed shear
+# values are indicative only and enter NO design check; verify against the
+# published table (Tomlinson pp. 219-223) before any formal shear use.
 FIXED_HEAD_COEFFS = {
     0.0: (-0.93, 0.93, 1.0), # (Fm, Fy, Fs)
     0.5: (-0.45, 0.86, 0.98),
@@ -61,7 +65,12 @@ def moment_and_distribution(pile, loads, options):
         for z, (Fm, Fy, Fs) in sorted(FIXED_HEAD_COEFFS.items()):
             depth = z * T
             if depth > L: continue
-            M = Fm * H * T + Mt
+            # v3.2.3 DESIGN ENVELOPE: the accidental out-of-position moment Mt
+            # (± P·e·1.5) may act in EITHER direction, so it must add to the
+            # magnitude of the lateral-load moment everywhere. The old algebraic
+            # sum Fm·H·T + Mt cancelled part of the head hogging moment
+            # (Fm(0) = -0.93) - unconservative. M_env(z) = |Fm|·H·T + Mt.
+            M = abs(Fm) * H * T + Mt
             Y = Fy * H * T**3 / (options.E_concrete * 1000 * I) * 1000  # mm
             V = Fs * H
             M_max = max(M_max, abs(M))
