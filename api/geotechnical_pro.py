@@ -251,15 +251,21 @@ def calculate_layered_bearing(layers: list[SoilLayer], pile: PileGeometry, loads
         / (Ab * Ep) * 1000.0 if Ab * Ep > 0 else 0.0
     qb = Qb_service / Ab if Ab > 0 else 0.0
     s2 = (qb * D_m / Es_tip) * 0.55 * 1000.0 if Es_tip > 0 else 0.0
-    # v2.5 CRITICAL FIX: the old s3 formula was wrong by ~1000/D (it showed
-    # ~900 mm instead of ~0.5-1 mm for a 600 mm pile). Poulos-type form:
-    #   s3 = C_s * tau * D / Es   [m]  ->  x1000 = mm,  tau = Qs/(pi*D*L)
-    # v3.2.3 FIX: the shaft coefficient was 0.3 - a decimal slip (the v2.5 note
-    # itself expected ~0.5-1 mm for a 600 mm pile, which needs C_s = O(3)).
-    # Poulos-type shaft-settlement coefficients are 2-4 (Iws ~ 2+0.35·sqrt(L/D),
-    # Poulos & Davis 1980); the conservative constant C_s = 3.0 is adopted.
-    tau_s = Qs_service / (math.pi * D_m * total_L) if total_L > 0 else 0.0
-    s3 = 3.0 * tau_s * D_m / Es_friction * 1000.0 if Es_friction > 0 else 0.0
+    # v3.2.4: shaft-friction settlement (Vesic 1977 / Poulos-type elastic form)
+    #   S3 = (1 - ν_s²) · I_ws · τ_s · D / E_s,fric      [m]  ->  x1000 = mm
+    #   I_ws = 2 + 0.35·√(L_active/D)   (shaft-settlement influence factor)
+    #   τ_s  = Q_ws / (π·D·L_active)    (mobilised shaft friction over the
+    #          ACTIVE length only - in socket mode the friction-ignored
+    #          overburden carries no shaft friction, so Q_ws acts over L_fric)
+    #   ν_s = 0.25 (common soil default; (1-ν²) = 0.9375)
+    # Reference socket case: I_ws = 2+0.35·√(2.8/0.6) = 2.756, (1-ν²)·I_ws = 2.58;
+    # long friction piles (L/D ≈ 33) give I_ws·(1-ν²) ≈ 3.8. (v3.2.3 had used a
+    # constant 3.0 on a τ_s averaged over the FULL length; both slips fixed.)
+    SOIL_NU = 0.25
+    L_active = L_fric_eff if L_fric_eff > 0 else total_L
+    tau_s = Qs_service / (math.pi * D_m * L_active) if L_active > 0 else 0.0
+    i_ws = 2.0 + 0.35 * math.sqrt(L_active / D_m) if (L_active > 0 and D_m > 0) else 2.0
+    s3 = (1.0 - SOIL_NU**2) * i_ws * tau_s * D_m / Es_friction * 1000.0 if Es_friction > 0 else 0.0
     total_settlement = s1 + s2 + s3
 
     Qu_comp = total_Qs_comp + Qb

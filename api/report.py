@@ -221,9 +221,6 @@ def build_report(c, payload, study=None):
         verdict(st["concrete_stress_ok"], "Concrete working stress within the 0.25·f<sub>cu</sub> working-stress limit "
                 "adopted for bored piles (BS 8004:1986 practice)."
                 if st["concrete_stress_ok"] else "Concrete working stress EXCEEDS 0.25 fcu - increase diameter or concrete grade."),
-        eq(f"Ultimate stress: 1.5·P / A<sub>c</sub> = <b>{1.5*st['working_stress_mpa']:.3f} N/mm²</b> ≤ {_f(st['allowable_stress_mpa'], 1)} N/mm² "
-           + ("<b>OK</b>" if 1.5*st["working_stress_mpa"] <= st["allowable_stress_mpa"] else "- <b>EXCEEDS</b>")
-           + " (additional conservative check beyond the 0.25·f<sub>cu</sub> service limit)"),
 
         p("<b>4.1 Ultimate axial capacity - BS 8110:1997 Eq. 38</b> (net concrete area):"),
         eq(f"N = 0.4 f<sub>cu</sub>·A<sub>c</sub> + 0.8 f<sub>y</sub>·A<sub>s</sub>   (Eq 38, BS 8110:1997)"),
@@ -241,51 +238,53 @@ def build_report(c, payload, study=None):
 
     # lateral / bending
     H_used = max(loads.horizontal, options.assumed_horizontal_pct * loads.working_vertical)
+    if getattr(options, "gulf_lateral", False):
+        H_used += loads.working_vertical / 75.0
     Mt = loads.working_vertical * options.out_of_position * options.fos_structural
     b.append(p("<b>4.2 Bending moment - Reese &amp; Matlock lateral analysis</b> (Tomlinson, "
                "\"Pile Design and Construction Practice\", 3rd ed. 1987, pp. 219-223):"))
     b.append(eq(f"T = (E·I / n<sub>h</sub>)<sup>1/5</sup> = ({_f(options.E_concrete/1000, 0)} GPa × {_f(math.pi*D_m**4/64, 6)} m⁴ / "
                 f"{_f(options.nh, 1)} MN/m³)<sup>1/5</sup> = <b>{_f(lat.get('T_char', 0))} m</b>;  Z<sub>max</sub> = L/T = {_f(lat.get('Zmax', 0))}"))
-    b.append(eq(f"Assumed horizontal load H = max(H, 3%·P) = <b>{_f(H_used, 1)} kN</b>;  "
-                f"M<sub>t</sub> = P × out-of-position × 1.5 = {_f(P, 0)} × {_f(options.out_of_position*1000, 0)} mm × 1.5 = "
-                f"<b>{_f(Mt, 1)} kN·m</b> (accidental allowances per BS 8004:1986 piling tolerances - "
-                f"bored piles 1 in 75 from vertical / 75 mm positional)"))
-    b.append(note("Design envelope: the out-of-position moment may act in <b>either</b> direction, so the tabulated "
-                  "moment is M(z) = |F<sub>m</sub>|·H·T + M<sub>t</sub> - the accidental moment always <b>adds</b> to "
-                  "the magnitude of the lateral-load moment (worst case at the pile head: 0.93·H·T + M<sub>t</sub>). "
-                  "Shear values shown are indicative (coefficient table, not used in design checks)."))
+    b.append(eq(f"Design horizontal load H = max(H, 3%·P)" + (" + P/75 (Gulf practice)" if getattr(options, "gulf_lateral", False) else "")
+                + f" = <b>{_f(H_used, 1)} kN</b>;  "
+                f"P·e = {_f(P, 0)} × {_f(options.out_of_position*1000, 0)} mm = <b>{_f(Mt/options.fos_structural, 1)} kN·m</b> "
+                f"(accidental allowances per BS 8004:1986 piling tolerances - bored piles 1 in 75 from vertical / 75 mm positional)"))
+    b.append(note(f"Design envelope (v3.2.4, unified factoring): the accidental out-of-position moment may act in "
+                  f"<b>either</b> direction, and BOTH contributions carry the same load factor ({options.fos_structural:.2f}): "
+                  f"M<sub>u</sub>(z) = {options.fos_structural:.2f}·(|F<sub>m</sub>|·H·T + P·e). Worst case at the pile head "
+                  f"(F<sub>m</sub>(0) = −0.93). Shear coefficients are the published fixed-head values "
+                  f"F<sub>s</sub> = A<sub>v</sub> − 0.93·B<sub>v</sub> (Reese &amp; Matlock), consistent with V = dM/dz. "
+                  f"Deflection and shear curves remain service-level (elastic SLS quantities)."))
     lat_rows = []
     for row in lat.get("curve", []):
         lat_rows.append([_f(row[0], 2), _f(row[1], 1), _f(row[2], 2), _f(row[3], 1)])
     if lat_rows:
-        b.append(table(["Depth x (m)", "M (kN·m)", "Deflection y (mm)", "Shear V (kN)"], lat_rows))
-    b.append(eq(f"<b>M<sub>max</sub> = {_f(st['Mmax_knm'], 1)} kN·m</b>"))
+        b.append(table(["Depth x (m)", "M<sub>u</sub> (kN·m)", "Deflection y (mm)", "Shear V (kN)"], lat_rows))
+    b.append(eq(f"<b>M<sub>u,max</sub> = {_f(st['Mmax_knm'], 1)} kN·m</b>"))
 
     # reinforcement
     as_m = abs(st["Mmax_knm"]) * 1e6 / (0.87 * fy * 0.7 * dia) if fy > 0 else 0
-    as_n = max(0.0, (P * 1000 - 0.4 * fcu * Ac) / (0.75 * fy)) if fy > 0 else 0
+    as_n = max(0.0, (1.5 * P * 1000 - 0.4 * fcu * Ac) / (0.8 * fy)) if fy > 0 else 0
     d_cage = 0.7 * dia
     b.append(p("<b>4.3 Reinforcement check</b> (baseline + calculated requirement, Chart-14-type):"))
     b.append(eq(f"Provided: {bar_num} × Ø{_f(bar_dia, 0)} → A<sub>s</sub> = {_f(Asc, 1)} mm² → ρ = A<sub>s</sub>/A<sub>c</sub> × 100 = "
                 f"<b>{st['rho_prov_pct']:.3f} %</b>"))
     b.append(eq(f"Baseline minimum: ρ<sub>min</sub> = {_f(rho_min_ui)} % of gross area (BS 8110-1:1997 cl. 3.12.5.3)"))
-    b.append(eq(f"From moment: A<sub>s,m</sub> = M<sub>max</sub>×10⁶ / (0.87·f<sub>y</sub>·0.7h) = {_f(abs(st['Mmax_knm']), 1)}×10⁶ / "
-                f"(0.87 × {_f(fy, 0)} × {_f(d_cage, 0)}) = <b>{_f(as_m, 1)} mm²</b> ({_f(100*as_m/Ac, 3)} %)"))
-    b.append(eq(f"From axial: A<sub>s,n</sub> = (P − 0.4f<sub>cu</sub>·A<sub>c</sub>)/(0.75f<sub>y</sub>) = "
-                f"<b>{_f(as_n, 1)} mm²</b> " + ("(concrete alone carries N)" if as_n <= 0 else "")))
+    b.append(eq(f"From moment: A<sub>s,m</sub> = M<sub>u,max</sub>×10⁶ / (0.87·f<sub>y</sub>·0.7h) = {_f(abs(st['Mmax_knm']), 1)}×10⁶ / "
+                f"(0.87 × {_f(fy, 0)} × {_f(d_cage, 0)}) = <b>{_f(as_m, 1)} mm²</b> ({_f(100*as_m/Ac, 3)} %) "
+                f"(preliminary 0.7h lever)"))
+    b.append(eq(f"From axial: A<sub>s,n</sub> = (1.5·P − 0.4f<sub>cu</sub>·A<sub>c</sub>)/(0.8f<sub>y</sub>) = "
+                f"(1.5×{_f(P, 0)} − 0.4×{_f(fcu, 0)}×{_f(Ac, 0)}) / (0.8×{_f(fy, 0)}) = "
+                f"<b>{_f(as_n, 1)} mm²</b> " + ("(concrete alone carries 1.5·P)" if as_n <= 0 else "")))
     b.append(eq(f"Required ρ = max({_f(rho_min_ui)}, calculated {_f(100*(as_m+as_n)/Ac, 2)}) = <b>{st['rho_req_pct']:.2f} %</b> "
-                f"≤ provided {st['rho_prov_pct']:.3f} %"))
-    if 100 * (as_m + as_n) / Ac > rho_min_ui:
-        b.append(note("Why the calculated value governs: the 0.4% is the <b>code minimum</b> only (BS 8110-1:1997 "
-                      "cl. 3.12.5.3, longitudinal reinforcement in columns). The steel must ALSO be sufficient for the "
-                      "design moment M<sub>max</sub> of §4.2 - which already includes the accidental out-of-position "
-                      "allowances (H = max(H, 3%·P) and M<sub>t</sub> = P × 75 mm × 1.5) that keep the check meaningful "
-                      "even when no horizontal load is applied. The A<sub>s,m</sub> formula uses a preliminary lever arm "
-                      "of 0.7h; the rigorous verification is the N–M interaction diagram (printed in the "
-                      "Design Drawings &amp; Diagrams section of this report), which plots this design "
-                      "point inside the section envelope. If no moment acted, the requirement would simply fall back to "
-                      f"the {_f(rho_min_ui)} % code minimum."))
-    b.append(verdict(st["rho_ok"], "Longitudinal reinforcement ADEQUATE (governing requirement satisfied)."
+                f"vs provided {st['rho_prov_pct']:.3f} %"))
+    if not st["rho_prelim_ok"] and st["rho_ok"]:
+        b.append(note("The lever-based preliminary estimate (0.7h) requires more steel than provided. The GOVERNING "
+                      "verification is the rigorous factored N–M interaction check (§4.4): the provided section carries "
+                      "the ULS combination (M<sub>u</sub>, 1.5·P) inside the section envelope, and the provided ratio "
+                      f"exceeds the {_f(rho_min_ui)} % code minimum - so the design is ADEQUATE by the rigorous check. "
+                      "If a project specification mandates the preliminary lever estimate, increase the bars."))
+    b.append(verdict(st["rho_ok"], "Longitudinal reinforcement ADEQUATE (code minimum + rigorous N–M verification)."
                      if st["rho_ok"] else "Reinforcement INSUFFICIENT - add bars or increase bar diameter."))
     if T > 0:
         b.append(eq(f"Uplift steel (working-stress method): A<sub>s,req</sub> = 2.0 × T / (0.85·f<sub>y</sub>) = 2 × {_f(T*1000, 0)} / "
@@ -310,11 +309,46 @@ def build_report(c, payload, study=None):
     b.append(eq(f"Shear reinforcement: A<sub>sv</sub> ≥ 0.4·b<sub>v</sub>·s<sub>v</sub>/(0.95·f<sub>yv</sub>) = "
                 f"0.4 × {_f(dia, 0)} × {_f(stirrup_sp, 0)} / (0.95 × {_f(fy, 0)}) = <b>{_f(asv_req, 1)} mm²</b> ≤ "
                 f"2-leg Ø{_f(stirrup_dia, 0)} = {_f(asv_prov, 1)} mm² <b>OK</b> (nominal links govern)"))
+
+    # v3.2.4: activated BS 8110 Table 3.8 shear check + formal N-M ULS check
+    sh = st["shear"]
+    b.append(p("<b>4.4 Concrete shear - BS 8110-1:1997 Table 3.8</b> (activated formal check, v3.2.4):"))
+    b.append(eq(f"V<sub>u</sub> = {options.fos_structural:.2f} × V<sub>max,service</sub> = {options.fos_structural:.2f} × "
+                f"{_f(sh['V_service_kn'], 1)} = <b>{_f(sh['V_u_kn'], 1)} kN</b>;  "
+                f"v = V<sub>u</sub> / (0.8·A<sub>c</sub>) = {_f(sh['V_u_kn'], 1)}×10³ / {_f(0.8*Ac, 0)} = <b>{sh['v_applied_mpa']:.3f} N/mm²</b>"))
+    b.append(eq(f"v<sub>c</sub> = 0.632·(f<sub>cu</sub>/25)<sup>1/3</sup>·(100·A<sub>s,t</sub>/(b<sub>v</sub>·d))<sup>1/3</sup>·(400/d)<sup>1/4</sup> = "
+                f"0.632 × {(fcu/25)**(1/3):.3f} × {sh['k_rho']:.3f} × {sh['depth_factor']:.3f} = <b>{sh['vc_mpa']:.3f} N/mm²</b> "
+                f"(b<sub>v</sub> = d = 0.8·D; A<sub>s,t</sub> = 0.4·A<sub>s</sub> tension-half bars; k cap 3<sup>1/3</sup>)"))
+    b.append(eq(f"Links contribution v<sub>s</sub> = 0.87·f<sub>yv</sub>·A<sub>sv</sub>/(b<sub>v</sub>·s<sub>v</sub>) = {sh['vs_links_mpa']:.3f} N/mm²;  "
+                f"v ≤ v<sub>c</sub> + v<sub>s</sub> = <b>{sh['v_allow_mpa']:.3f}</b> and v ≤ v<sub>max</sub> = "
+                f"min(0.8√f<sub>cu</sub>, 5) = {_f(sh['v_max_mpa'], 2)} N/mm²"))
+    b.append(verdict(sh["ok"], "Concrete shear capacity ADEQUATE without relying on links." if sh["ok"] and sh["v_applied_mpa"] <= sh["vc_mpa"]
+                     else ("Concrete shear ADEQUATE (with links contribution)." if sh["ok"] else
+                           "Shear stress EXCEEDS capacity - reduce spacing / increase link diameter or section.")))
+
+    nm = st["nm_check"]
+    b.append(p("<b>4.5 Combined ULS check - N–M interaction envelope</b> (formal check, v3.2.4):"))
+    tens_txt = ""
+    if nm["tension_applicable"]:
+        tens_txt = (f";  Tension case: (M<sub>u,t</sub> = {_f(nm['Mu_tens_knm'], 1)}, −1.5·T = {_f(nm['N_tens_kn'], 0)} kN) "
+                    f"vs capacity M = {_f(nm['M_cap_tens_knm'], 1) if nm['M_cap_tens_knm'] is not None else '—'} kN·m")
+    b.append(eq(f"Compression case: (M<sub>u</sub> = {_f(nm['Mu_comp_knm'], 1)} kN·m, 1.5·P = {_f(nm['N_comp_kn'], 0)} kN) "
+                f"vs envelope capacity M = {_f(nm['M_cap_comp_knm'], 1) if nm['M_cap_comp_knm'] is not None else '—'} kN·m "
+                f"and 1.5·P ≤ Eq 38 N = {_f(st['N_ult_kn'], 1)} kN{tens_txt}"))
+    b.append(note("Point (M<sub>u</sub>, 1.5·P) must lie inside the rigorous section envelope (0.45·f<sub>cu</sub> rectangular "
+                  "block + bilinear steel, exact circular-segment geometry). This protects heavily-axially-loaded piles "
+                  "above the balanced point that the separate axial and moment checks cannot reveal. The tension case is "
+                  "checked only when a real horizontal load H is entered together with uplift (the accidental 3%·P and "
+                  "P·e allowances belong to the bearing case)."))
+    b.append(verdict(nm["ok"], "Combined ULS (M, N) verified inside the section envelope."
+                     if nm["ok"] else "ULS combination (M, 1.5·P) EXCEEDS the section envelope - increase section or reinforcement."))
     sec("Structural Design", b)
 
     # ============================================= 5. settlement ==========
     qb_s = g["Qb_service"] / g["Ab_m2"] if g["Ab_m2"] > 0 else 0
-    tau_s = g["Qs_service"] / (math.pi * g["D_m"] * g["total_L"]) if g["total_L"] > 0 else 0
+    tau_s = g["Qs_service"] / (math.pi * g["D_m"] * g["L_fric"]) if g["L_fric"] > 0 else 0
+    i_ws = 2.0 + 0.35 * math.sqrt(g["L_fric"] / g["D_m"]) if g["L_fric"] > 0 and g["D_m"] > 0 else 2.0
+    nu2 = 0.9375  # (1 - 0.25²), soil Poisson ratio 0.25
     b = [
         p("Elastic estimate; load split between tip and shaft follows the computed capacity ratio "
           "(Vesic-type distribution):"),
@@ -325,8 +359,9 @@ def build_report(c, payload, study=None):
            f"({_f(g['Ab_m2'], 4)} × {_f(g['Ep_mpa']*1000, 0)} kPa) × 1000 = <b>{g['Settlement_s1']:.2f} mm</b>"),
         eq(f"S<sub>2</sub> (tip, Poulos) = 0.55 × q<sub>wp</sub>·D / E<sub>s,tip</sub> = 0.55 × {_f(qb_s, 0)} × {_f(g['D_m'], 2)} / "
            f"{_f(g['Es_tip'], 0)} × 1000 = <b>{g['Settlement_s2']:.2f} mm</b>"),
-        eq(f"S<sub>3</sub> (shaft friction, Poulos-type) = 3.0 × τ<sub>s</sub>·D / E<sub>s,fric</sub> = 3.0 × {_f(tau_s, 1)} × "
-           f"{_f(g['D_m'], 2)} / {_f(g['avg_Es'], 0)} × 1000 = <b>{g['Settlement_s3']:.2f} mm</b>"),
+        eq(f"S<sub>3</sub> (shaft friction, Vesic/Poulos elastic) = (1−ν<sub>s</sub>²)·I<sub>ws</sub>·τ<sub>s</sub>·D / E<sub>s,fric</sub> = "
+           f"{nu2:.3f} × {i_ws:.3f} × {_f(tau_s, 1)} × {_f(g['D_m'], 2)} / {_f(g['avg_Es'], 0)} × 1000 = <b>{g['Settlement_s3']:.2f} mm</b> "
+           f"(I<sub>ws</sub> = 2 + 0.35·√(L<sub>active</sub>/D); τ<sub>s</sub> = Q<sub>ws</sub>/(π·D·L<sub>active</sub>), L<sub>active</sub> = {_f(g['L_fric'], 1)} m)"),
         eq(f"<b>Total anticipated settlement S = S<sub>1</sub> + S<sub>2</sub> + S<sub>3</sub> = {g['Settlement']:.2f} mm</b>"),
         note("These figures are calculated using the data available from the soil report; the actual conditions may vary "
              "with the practical aspects and limitations of the piling operation. Residual settlement is best confirmed "
@@ -344,12 +379,16 @@ def build_report(c, payload, study=None):
         vrow("Concrete working stress", f"≤ {_f(st['allowable_stress_mpa'], 1)} MPa", f"{st['working_stress_mpa']:.2f} MPa", st["concrete_stress_ok"]),
         vrow("Axial utilization vs safe N", "≤ 100 %", f"{_f(100*st['utilization_vs_safe'], 1)} %", st["utilization_vs_safe"] <= 1.0),
         vrow("Min. reinforcement ratio", f"≥ {st['rho_req_pct']:.2f} %", f"{st['rho_prov_pct']:.3f} %", st["rho_ok"]),
+        vrow("Concrete shear (Table 3.8)", f"≤ {st['shear']['v_allow_mpa']:.2f} MPa", f"{st['shear']['v_applied_mpa']:.2f} MPa", st["shear"]["ok"]),
+        vrow("N–M interaction (ULS)", "inside envelope", f"M_u = {_f(st['nm_check']['Mu_comp_knm'], 0)} kN·m / cap "
+             + (_f(st['nm_check']['M_cap_comp_knm'], 0) if st['nm_check']['M_cap_comp_knm'] is not None else "—") + " kN·m", st["nm_check"]["ok"]),
         vrow("Uplift steel", f"≥ {_f(st['as_uplift_req_mm2'], 0)} mm²" if T > 0 else "—",
              f"{_f(Asc, 0)} mm²", st["uplift_ok"] if T > 0 else True),
         vrow("Link spacing", f"≤ {_f(sp_lim, 0)} mm", f"{_f(stirrup_sp, 0)} mm", st["stirrup"]["ok"]),
     ]
     all_ok = g["FoS"] >= fos_req and (T <= 0 or g["FoS_tension"] >= fos_t_req) and st["concrete_stress_ok"] \
-        and st["utilization_vs_safe"] <= 1.0 and st["rho_ok"] and st["stirrup"]["ok"] and (T <= 0 or st["uplift_ok"])
+        and st["utilization_vs_safe"] <= 1.0 and st["rho_ok"] and st["stirrup"]["ok"] \
+        and st["shear"]["ok"] and st["nm_check"]["ok"] and (T <= 0 or st["uplift_ok"])
     overall = ("ADEQUATE" if all_ok else "NOT ADEQUATE - see failed checks")
     concl = (f"The proposed bored pile Ø{_f(dia, 0)} mm × {_f(pile.pile_length)} m "
              f"({bar_num}×Ø{_f(bar_dia, 0)}, links Ø{_f(stirrup_dia, 0)}@{_f(stirrup_sp, 0)}) under "
@@ -387,9 +426,11 @@ def build_report(c, payload, study=None):
     sec("Notes, References & Certification", [
         p("<b>References:</b> BS 8004:1986 (Code of practice for foundations — piling tolerances 1 in 75 from vertical "
           "/ 75 mm positional; FoS 2.0–3.0 with load-test justification); BS 8110-1:1997 (Structural use of concrete) "
-          "Eq. 38, cl. 3.12.5.3, Table 3.27, Chart 14 (circular column charts); Tomlinson, \"Pile Design and "
-          "Construction Practice\", 3rd ed. 1987 (Reese &amp; Matlock coefficients); Rosenberg &amp; Journeaux (1976) / "
-          "Williams &amp; Pells (1980) rock-socket design methods; Vesic (1977) settlement distribution factors; IBC 2009."),
+          "Eq. 38, cl. 3.12.5.3, Table 3.8 (concrete shear), Table 3.27, Chart 14 (circular column charts); Tomlinson, "
+          "\"Pile Design and Construction Practice\", 3rd ed. 1987 (Reese &amp; Matlock coefficients, fixed-head "
+          "F<sub>s</sub> = A<sub>v</sub> − 0.93·B<sub>v</sub>); Rosenberg &amp; Journeaux (1976) / "
+          "Williams &amp; Pells (1980) rock-socket design methods; Vesic (1977) / Poulos &amp; Davis (1980) "
+          "shaft-settlement influence factors; IBC 2009."),
 
         p("<b>Method statement:</b> Shaft friction and end bearing are computed per layer. In the comparative "
           "socket mode ALL published methods (Williams &amp; Pells, Terzaghi adhesion, Rosenberg &amp; Journeaux) are "

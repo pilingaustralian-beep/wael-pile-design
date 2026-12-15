@@ -96,6 +96,10 @@ class DesignOptions:
     rho_min: float = 0.4             # min reinforcement ratio % (v2.5, BS 8110 Chart 14 guidance)
     out_of_position: float = 0.075   # m
     assumed_horizontal_pct: float = 0.03
+    # v3.2.4: Gulf practice option for the lateral design moment - adds the
+    # out-of-plumb P/75 lateral component to H_design (on top of the assumed
+    # 3%P). Off by default; some municipalities/specifications require it.
+    gulf_lateral: bool = False
     # v2.6: optional SEPARATE toe UCS used only for end bearing Qb, stored
     # internally in kg/cm2 like SoilLayer.quc (None = use the toe layer's UCS).
     # Excel methodology: shaft UCS 1500 kPa vs toe UCS 1590 kPa.

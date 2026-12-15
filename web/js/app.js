@@ -98,6 +98,7 @@ function collectPayload() {
              stirrup_dia: num("reinf-stirrup-dia"), stirrup_sp: num("reinf-stirrup-sp") },
     settings: { fcu: num("conc-fcu"), fy: num("conc-fy"), fos_geotech: num("set-fos"),
                 nh: num("set-nh"), rho_min: num("set-rho"), socket_mode: $("set-socket").checked,
+                gulf_lateral: $("set-gulf").checked,
                 quc_unit: $("set-quc-unit").value, quc_toe: num("set-quc-toe"),
                 rock_method: $("set-rock-method").value },
     layers: layers.map(l => ({ ...l })),
@@ -120,6 +121,7 @@ function applyPayload(p) {
   const s = p.settings || {};
   $("set-fos").value = s.fos_geotech ?? 2.5; $("set-nh").value = s.nh ?? 5;
   $("set-rho").value = s.rho_min ?? 0.4; $("set-socket").checked = !!s.socket_mode;
+  $("set-gulf").checked = !!s.gulf_lateral;
   $("set-quc-unit").value = s.quc_unit ?? "MPa"; $("set-quc-toe").value = s.quc_toe ?? 0;
   $("set-rock-method").value = s.rock_method ?? "min_all";
   layers = (p.layers || []).map(l => ({ ...l }));
@@ -132,7 +134,7 @@ const SAMPLE = {
   geometry: { dia: 600, length: 8.0, cut_off: 0, ground: 0, gwt: -1.9, cover: 75 },
   loads: { vertical: 1800, tension: 294, horizontal: 0 },
   reinf: { bar_dia: 16, num_bars: 10, stirrup_dia: 8, stirrup_sp: 150 },
-  settings: { fcu: 40, fy: 460, fos_geotech: 2.5, nh: 5, rho_min: 0.4, socket_mode: true,
+  settings: { fcu: 40, fy: 460, fos_geotech: 2.5, nh: 5, rho_min: 0.4, socket_mode: true, gulf_lateral: false,
               quc_unit: "MPa", quc_toe: 1.59, rock_method: "min_all" },
   layers: [
     { name: "Sandy Fill", type: "sand", top: 0, bottom: 2, gamma: 17, strength: 28, coef: 50, es: 15000, alpha_rock: null, rqd: null },
@@ -152,6 +154,7 @@ function exportProject() {
     reinf: { bar_dia: p.reinf.bar_dia, bar_num: p.reinf.num_bars,
              stirrup_dia: p.reinf.stirrup_dia, stirrup_sp: p.reinf.stirrup_sp },
     settings: { socket_mode: p.settings.socket_mode, fos_geotech: p.settings.fos_geotech,
+                gulf_lateral: p.settings.gulf_lateral,
                 nh: p.settings.nh, rho_min: p.settings.rho_min, quc_unit: p.settings.quc_unit,
                 rock_method_ui: METHOD_TO_FILE[p.settings.rock_method] || "Comparative - minimum of all (Excel)",
                 quc_toe: p.settings.quc_toe, force_unit: "طن (t)" },
@@ -182,6 +185,7 @@ function importProject(file) {
                  stirrup_dia: d.reinf?.stirrup_dia, stirrup_sp: d.reinf?.stirrup_sp },
         settings: { fcu: d.loads?.fcu, fy: d.loads?.fy, fos_geotech: d.settings?.fos_geotech,
                     nh: d.settings?.nh, rho_min: d.settings?.rho_min, socket_mode: d.settings?.socket_mode,
+                    gulf_lateral: d.settings?.gulf_lateral,
                     quc_unit: d.settings?.quc_unit, quc_toe: d.settings?.quc_toe,
                     rock_method: METHOD_FROM_FILE[d.settings?.rock_method_ui] || "min_all" },
         layers: (d.layers || []).map(l => ({ name: l.Name, type: TYPE_FROM_FILE[l.Type] || "sand",
@@ -396,15 +400,27 @@ function drawCharts(d) {
   // N-M interaction
   const nm = st.nm_diagram;
   const Pv = num("load-vertical");
-  Plotly.react("nm-chart", [
+  const MmaxEnv = Math.max(...nm.M, st.Mmax_knm, 10);
+  const traces = [
     { x: nm.M, y: nm.N, mode: "lines", name: "Capacity envelope",
       line: { color: "#dc2626", width: 2, dash: "dash" }, fill: "tozeroy",
       fillcolor: "rgba(220,38,38,.05)" },
-    { x: [st.Mmax_knm], y: [Pv], mode: "markers", name: "Design point (P, service)",
+    // v3.2.4: Eq 38 column-capacity cap (minimum eccentricity limit) so the
+    // envelope top can't be read as usable beyond the axial check.
+    { x: [0, MmaxEnv], y: [st.N_ult_kn, st.N_ult_kn], mode: "lines",
+      name: "Eq 38 axial cap", line: { color: "#64748b", width: 1.5, dash: "dot" } },
+    { x: [st.Mmax_knm], y: [Pv], mode: "markers", name: "Service point (P)",
       marker: { size: 12, color: "#2563eb" } },
-    { x: [st.Mmax_knm], y: [1.5 * Pv], mode: "markers", name: "Factored point (1.5P, ULS)",
+    { x: [st.Mmax_knm], y: [st.nm_check?.N_comp_kn ?? 1.5 * Pv], mode: "markers",
+      name: "ULS point (M_u, 1.5P)",
       marker: { size: 12, color: "#7c3aed", symbol: "diamond" } },
-  ], { ...PLOT_LAYOUT, height: 320,
+  ];
+  if (st.nm_check?.tension_applicable) {
+    traces.push({ x: [st.nm_check.Mu_tens_knm], y: [st.nm_check.N_tens_kn], mode: "markers",
+      name: "ULS tension point (-1.5T)",
+      marker: { size: 12, color: "#f59e0b", symbol: "triangle-up" } });
+  }
+  Plotly.react("nm-chart", traces, { ...PLOT_LAYOUT, height: 320,
       xaxis: { ...PLOT_LAYOUT.xaxis, title: { text: "Moment M (kN·m)" } },
       yaxis: { ...PLOT_LAYOUT.yaxis, title: { text: "Axial load N (kN)" } },
       legend: { orientation: "h", y: -0.25 } }, { responsive: true });
@@ -413,7 +429,7 @@ function drawCharts(d) {
   if (d.lateral?.curve?.length) {
     const z = d.lateral.curve.map(c => c[0]);
     Plotly.react("moment-chart", [
-      { x: d.lateral.curve.map(c => c[1]), y: z, mode: "lines", name: "M envelope (kN·m)",
+      { x: d.lateral.curve.map(c => c[1]), y: z, mode: "lines", name: "M_u envelope (kN·m)",
         line: { color: "#dc2626", width: 2.5 } },
       { x: d.lateral.curve.map(c => c[3]), y: z, mode: "lines", name: "Shear (kN)", yaxis: "y2",
         line: { color: "#2563eb", width: 2, dash: "dot" } },

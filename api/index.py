@@ -41,11 +41,13 @@ from structural import (
     tension_reinforcement_check,
     stirrup_spacing_check,
     generate_interaction_diagram,
+    shear_check,
+    nm_design_check,
 )
-from reese_matlock import moment_and_distribution
+from reese_matlock import moment_and_distribution, head_moment_coef
 
 ENGINE_VERSION = "v2.7"
-WEB_VERSION = "v3.1.0"
+WEB_VERSION = "v3.2.4"
 KN_PER_TON = 9.80665
 
 # ---- translations of engine-emitted strings (engine internals stay untouched) ----
@@ -279,6 +281,7 @@ def build_core_objects(payload: dict):
         fos_geotech=_f(s.get("fos_geotech"), 2.5),
         nh=_f(s.get("nh"), 5.0),
         quc_toe_override=quc_toe_override,
+        gulf_lateral=bool(s.get("gulf_lateral", False)),
     )
     return pile, loads, options, dia, fcu, fy
 
@@ -312,6 +315,7 @@ def _compute_all(payload: dict) -> dict:
     N_ult = ultimate_axial_capacity(Ac, Asc, fcu, fy)
 
     # Lateral: simplified Reese-Matlock (the app's default method) -> Mmax
+    T_val = 0.0
     try:
         T_val, Zmax, curve, Mmax = moment_and_distribution(pile, loads, options)
         lateral = {
@@ -326,13 +330,36 @@ def _compute_all(payload: dict) -> dict:
         Mmax = 0.0
 
     rho_min_ui = _f(payload.get("settings", {}).get("rho_min"), 0.4)
-    rho_prov, rho_req, rho_ok = min_reinforcement_check(
+    rho_prov, rho_req, rho_prelim_ok = min_reinforcement_check(
         Ac, Asc, dia, loads.working_vertical, Mmax, fcu, fy, rho_min_code=rho_min_ui
     )
     req_t_fos = options.fos_geotech * 1.5
     as_uplift = tension_reinforcement_check(loads.working_tension, fy, fos_tension=2.0)
     sp, sp_limit, sp_ok = stirrup_spacing_check(dia, bar_dia, stirrup_sp)
     N_pts, M_pts = generate_interaction_diagram(dia, fcu, fy, bar_num, bar_dia, pile.cover)
+
+    # v3.2.4: activated BS 8110 Table 3.8 shear check (factored shear from the
+    # service lateral distribution; V_max is at the head where Fs(0) = 1.0).
+    v_service = max((abs(row[3]) for row in lateral.get("curve", [])), default=0.0)
+    shear = shear_check(dia, Ac, Asc, v_service, fcu, fos_load=options.fos_structural,
+                        stirrup_dia_mm=stirrup_dia, stirrup_legs=2, stirrup_sp_mm=stirrup_sp, fyv=fy)
+
+    # v3.2.4: formal ULS combined check on the N-M envelope.
+    #   Compression: (M_u, 1.5P) - M_u is already the factored design envelope.
+    #   Tension: only when a REAL horizontal load H is entered with uplift
+    #   (the accidental 3%P / P-e allowances belong to the bearing case).
+    N_comp = options.fos_structural * loads.working_vertical
+    Mu_tens = options.fos_structural * head_moment_coef(options) * loads.horizontal * T_val \
+        if (loads.working_tension > 0 and loads.horizontal > 0) else 0.0
+    N_tens = -options.fos_structural * loads.working_tension \
+        if (loads.working_tension > 0 and loads.horizontal > 0) else None
+    nm = nm_design_check([_py(x) for x in N_pts], [_py(x) for x in M_pts],
+                         Mmax, N_comp, N_ult, Mu_tens_kNm=Mu_tens, N_tens_kN=N_tens)
+
+    # Reinforcement verdict: code-minimum ratio (user-editable baseline) +
+    # the RIGOROUS factored N-M verification. The lever-based moment estimate
+    # is preliminary only - when the envelope check passes it governs instead.
+    reinf_ok = (rho_prov >= rho_min_ui) and nm["ok"]
 
     toe_note = geo.get("ToeNote", "")
     for ar, en in ROCK_METHOD_EN.items():
@@ -343,7 +370,8 @@ def _compute_all(payload: dict) -> dict:
         "Asc_mm2": Asc,
         "rho_prov_pct": rho_prov,
         "rho_req_pct": rho_req,
-        "rho_ok": bool(rho_ok),
+        "rho_prelim_ok": bool(rho_prelim_ok),
+        "rho_ok": bool(reinf_ok),
         "working_stress_mpa": fc,
         "allowable_stress_mpa": fa,
         "concrete_stress_ok": bool(conc_ok),
@@ -351,6 +379,8 @@ def _compute_all(payload: dict) -> dict:
         "N_safe_kn": N_ult / 1.5,
         "utilization_vs_safe": loads.working_vertical / (N_ult / 1.5) if N_ult > 0 else None,
         "Mmax_knm": _py(Mmax),
+        "shear": shear,
+        "nm_check": nm,
         "as_uplift_req_mm2": as_uplift,
         "uplift_ok": Asc >= as_uplift if as_uplift > 0 else True,
         "stirrup": {"spacing_mm": sp, "limit_mm": sp_limit, "ok": bool(sp_ok)},

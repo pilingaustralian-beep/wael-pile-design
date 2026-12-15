@@ -106,7 +106,11 @@
           </select>
         </label>
         <label class="check"><input id="set-socket" type="checkbox" checked> Socket analysis mode (ignore skin friction above rock)</label>
+        <label class="check"><input id="set-gulf" type="checkbox"> Gulf practice lateral moment (add P/75 out-of-plumb to H)</label>
       </div>
+      <p class="hint">Gulf practice option: some municipal specifications require the P/75 out-of-plumb lateral component
+      on top of the assumed 3%·P. It raises the design moment (e.g. reference case 356 → 425 kN·m) and may require a
+      larger section — off by default.</p>
       <p class="hint">Toe UCS 0 = use the rock layer's own UCS at the base (leave 0 unless the borehole gives a separate toe value).</p>
       <p class="hint">ρ<sub>min</sub> = the BS 8110-1:1997 cl. 3.12.5.3 <b>code minimum</b> (0.4% of gross area for
       columns). The engine also computes the steel <b>required for the design moment</b> (which includes the accidental

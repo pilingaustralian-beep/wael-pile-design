@@ -49,11 +49,18 @@ def min_reinforcement_check(Ac_mm2, Asc_mm2, pile_dia_mm, axial_load_kN, moment_
          (some specs quote 0.5 % or the 0.8 % ultimate-condition quote of
          BS 8110 Chart 14 for heavily loaded sections).
       2. Calculated requirement from the applied loads (Chart-14-type check):
-         As_m = M / (0.87 fy 0.7h) for the bending moment, plus
-         As_n = (N - 0.4 fcu Ac) / (0.75 fy) for any axial load not carried by
-         the concrete alone (0 when the concrete alone is sufficient).
+         As_m = M_u / (0.87 fy 0.7h) for the bending moment, plus
+         As_n = (1.5 N - 0.4 fcu Ac) / (0.8 fy) for any ULTIMATE axial load not
+         carried by the concrete alone (0 when the concrete alone is
+         sufficient). v3.2.4: the axial term now compares the FACTORED load
+         1.5N against the concrete limit and uses 0.8 fy (BS 8110-1:1997
+         Eq 38 steel coefficient), so heavily-loaded sections are no longer
+         missed (e.g. P = 3300 kN: service P < N_safe but 1.5P > 0.4 fcu Ac).
     The uplift case is checked separately by tension_reinforcement_check
     (As = FoS x T / (0.85 fy), Excel methodology section 3.3).
+    This lever-based estimate is PRELIMINARY; the governing verification of
+    the bending + axial combination is the rigorous N-M interaction check
+    (nm_design_check), enforced in the verdict chain since v3.2.4.
     """
     rho_prov = (Asc_mm2 / Ac_mm2) * 100
     h = pile_dia_mm
@@ -61,7 +68,7 @@ def min_reinforcement_check(Ac_mm2, Asc_mm2, pile_dia_mm, axial_load_kN, moment_
 
     d_cage = 0.7 * h
     as_m = (abs(moment_kNm) * 10**6) / (0.87 * fy * d_cage) if fy > 0 and d_cage > 0 else 0
-    as_n = ((axial_load_kN * 1000) - (0.4 * fcu * Ac_mm2)) / (0.75 * fy) if fy > 0 else 0
+    as_n = (1.5 * (axial_load_kN * 1000) - (0.4 * fcu * Ac_mm2)) / (0.8 * fy) if fy > 0 else 0
 
     rho_calc = (max(as_m, 0) + max(as_n, 0)) / Ac_mm2 * 100 if Ac_mm2 > 0 else 0
     rho_req = max(rho_code_min, round(rho_calc, 2))
@@ -86,17 +93,106 @@ def stirrup_spacing_check(pile_dia_mm, bar_dia_mm, stirrup_sp_mm):
     return stirrup_sp_mm, limit, stirrup_sp_mm <= limit
 
 
-def shear_check(Ac_mm2, V_max_kN, fcu, rho_prov_percent):
+def shear_check(dia_mm, Ac_mm2, Asc_mm2, V_max_kN, fcu, fos_load=1.5,
+                stirrup_dia_mm=8, stirrup_legs=2, stirrup_sp_mm=150, fyv=460.0):
+    """v3.2.4: concrete shear check ALIGNED to BS 8110-1:1997 Table 3.8 and
+    ACTIVATED as a formal verdict-chain check (previously dead code with a
+    simplified 0.45-based form).
+
+      V_u    = fos_load x V_max(service)            (factored shear)
+      v      = V_u / A_v,eff  with A_v,eff = 0.8 Ac  (effective shear area,
+               ~80% of the gross circle - standard practice for round sections)
+      v_c    = (0.79/1.25)·(fcu/25)^(1/3)·(100 As,t/(b_v d))^(1/3)·(400/d)^(1/4)
+               b_v = d = 0.8 D;  As,t = 0.4 As,total (bars in the tension half
+               of a uniformly spaced circular cage);
+               (100 As,t/(b_v d)) capped at 3 -> k_rho cap = 3^(1/3) = 1.442.
+      v_s    = 0.87 fyv Asv/(b_v sv) provided-links contribution (added to v_c
+               when v > v_c, per cl. 3.4.5).
+      v_max  = min(0.8·sqrt(fcu), 5.0) MPa absolute limit (cl. 3.4.5.2).
+
+    OK when: v <= v_c + v_s  AND  v <= v_max.
+    Returns a detail dict for report/UI.
     """
-    Checks if concrete shear stress is within allowable limits.
-    Returns: Applied Stress, Allowable Stress, Pass/Fail
+    d = 0.8 * dia_mm
+    b_v = 0.8 * dia_mm
+    a_eff = 0.8 * Ac_mm2
+    v_u = fos_load * V_max_kN
+    v = v_u * 1000.0 / a_eff if a_eff > 0 else 0.0
+
+    as_t = 0.4 * Asc_mm2  # effective tension-side steel (circular cage)
+    rho_100 = 100.0 * as_t / (b_v * d) if b_v * d > 0 else 0.0
+    k_rho = min(rho_100, 3.0) ** (1.0 / 3.0) if rho_100 > 0 else 0.0
+    depth_f = (400.0 / d) ** 0.25 if d > 0 else 1.0
+    v_c = 0.632 * (fcu / 25.0) ** (1.0 / 3.0) * k_rho * depth_f if rho_100 > 0 else 0.0
+
+    asv_legs = math.pi * (stirrup_dia_mm ** 2) / 4.0 * stirrup_legs
+    v_s = 0.87 * fyv * asv_legs / (b_v * stirrup_sp_mm) if b_v * stirrup_sp_mm > 0 else 0.0
+
+    v_max_abs = min(0.8 * math.sqrt(fcu), 5.0)
+    ok = (v <= v_c + v_s) and (v <= v_max_abs)
+    return {
+        "V_service_kn": V_max_kN,
+        "V_u_kn": v_u,
+        "v_applied_mpa": v,
+        "vc_mpa": v_c,
+        "k_rho": k_rho,
+        "depth_factor": depth_f,
+        "vs_links_mpa": v_s,
+        "v_allow_mpa": v_c + v_s,
+        "v_max_mpa": v_max_abs,
+        "ok": bool(ok),
+    }
+
+
+def capacity_moment_at(N_pts, M_pts, N_level_kN):
+    """Max moment capacity on the N-M envelope at a given axial load level
+    (interpolates every branch crossing and takes the largest)."""
+    caps = []
+    for i in range(len(N_pts) - 1):
+        n1, n2 = N_pts[i], N_pts[i + 1]
+        if (n1 - N_level_kN) * (n2 - N_level_kN) <= 0 and n1 != n2:
+            t = (N_level_kN - n1) / (n2 - n1)
+            caps.append(M_pts[i] + t * (M_pts[i + 1] - M_pts[i]))
+    return max(caps) if caps else None
+
+
+def nm_design_check(N_pts, M_pts, Mu_comp_kNm, N_comp_kN, N_ult_eq38_kN,
+                    Mu_tens_kNm=0.0, N_tens_kN=None):
+    """v3.2.4: formal ULS combined check against the rigorous N-M interaction
+    envelope (decision item 2 of the design review).
+
+      Compression case: point (M_u, 1.5P) must lie inside the envelope, with
+      1.5P also capped by the Eq 38 column capacity (minimum eccentricity).
+      Tension case (only when a REAL horizontal load H is entered together
+      with uplift): point (M_u,tension, -1.5T) inside the envelope. The
+      accidental 3%P / P-e allowances belong to the bearing case and are not
+      combined with uplift (no eccentric compression there).
+
+    Returns a detail dict; ok = both applicable cases pass.
     """
-    vc_base = 0.45 * (fcu/25)**(1/3)
-    k_rho = min((100 * rho_prov_percent / 100)**(1/3), 1.5) if rho_prov_percent > 0 else 0.5
-    vc_allowable = vc_base * k_rho
-    
-    v_applied = (V_max_kN * 1000) / Ac_mm2 if Ac_mm2 > 0 else 0
-    return v_applied, vc_allowable, v_applied <= vc_allowable
+    m_cap_c = capacity_moment_at(N_pts, M_pts, N_comp_kN)
+    ok_comp = (m_cap_c is not None and Mu_comp_kNm <= m_cap_c
+               and N_comp_kN <= N_ult_eq38_kN and N_comp_kN <= max(N_pts))
+    tens_applicable = N_tens_kN is not None
+    m_cap_t = None
+    ok_tens = True
+    if tens_applicable:
+        m_cap_t = capacity_moment_at(N_pts, M_pts, N_tens_kN)
+        ok_tens = (m_cap_t is not None and Mu_tens_kNm <= m_cap_t
+                   and N_tens_kN >= min(N_pts))
+    return {
+        "applicable": True,
+        "Mu_comp_knm": Mu_comp_kNm,
+        "N_comp_kn": N_comp_kN,
+        "M_cap_comp_knm": m_cap_c,
+        "comp_ok": bool(ok_comp),
+        "tension_applicable": tens_applicable,
+        "Mu_tens_knm": Mu_tens_kNm if tens_applicable else None,
+        "N_tens_kn": N_tens_kN,
+        "M_cap_tens_knm": m_cap_t,
+        "tens_ok": bool(ok_tens),
+        "ok": bool(ok_comp and ok_tens),
+    }
 
 
 def crack_width_check(n_bars, bar_dia_mm, pile_dia_mm, cover_mm, moment_kNm=0.0, fcu=40.0, fy=460.0):
