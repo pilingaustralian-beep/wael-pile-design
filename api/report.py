@@ -378,7 +378,7 @@ def build_report(c, payload, study=None):
              f"{g['FoS_tension']:.2f}" if T > 0 else "—", (g["FoS_tension"] >= fos_t_req) if T > 0 else True),
         vrow("Concrete working stress", f"≤ {_f(st['allowable_stress_mpa'], 1)} MPa", f"{st['working_stress_mpa']:.2f} MPa", st["concrete_stress_ok"]),
         vrow("Axial utilization vs safe N", "≤ 100 %", f"{_f(100*st['utilization_vs_safe'], 1)} %", st["utilization_vs_safe"] <= 1.0),
-        vrow("Min. reinforcement ratio", f"≥ {st['rho_req_pct']:.2f} %", f"{st['rho_prov_pct']:.3f} %", st["rho_ok"]),
+        vrow("Min. reinforcement ratio", f"≥ {rho_min_ui:.2f} % (N–M verified)", f"{st['rho_prov_pct']:.3f} %", st["rho_ok"]),
         vrow("Concrete shear (Table 3.8)", f"≤ {st['shear']['v_allow_mpa']:.2f} MPa", f"{st['shear']['v_applied_mpa']:.2f} MPa", st["shear"]["ok"]),
         vrow("N–M interaction (ULS)", "inside envelope", f"M_u = {_f(st['nm_check']['Mu_comp_knm'], 0)} kN·m / cap "
              + (_f(st['nm_check']['M_cap_comp_knm'], 0) if st['nm_check']['M_cap_comp_knm'] is not None else "—") + " kN·m", st["nm_check"]["ok"]),

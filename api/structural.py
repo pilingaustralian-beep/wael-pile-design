@@ -123,7 +123,10 @@ def shear_check(dia_mm, Ac_mm2, Asc_mm2, V_max_kN, fcu, fos_load=1.5,
     rho_100 = 100.0 * as_t / (b_v * d) if b_v * d > 0 else 0.0
     k_rho = min(rho_100, 3.0) ** (1.0 / 3.0) if rho_100 > 0 else 0.0
     depth_f = (400.0 / d) ** 0.25 if d > 0 else 1.0
-    v_c = 0.632 * (fcu / 25.0) ** (1.0 / 3.0) * k_rho * depth_f if rho_100 > 0 else 0.0
+    # Table 3.8 note: values of fcu greater than 40 N/mm² shall not be used
+    # in the v_c calculation (v3.2.5).
+    fcu_vc = min(fcu, 40.0)
+    v_c = 0.632 * (fcu_vc / 25.0) ** (1.0 / 3.0) * k_rho * depth_f if rho_100 > 0 else 0.0
 
     asv_legs = math.pi * (stirrup_dia_mm ** 2) / 4.0 * stirrup_legs
     v_s = 0.87 * fyv * asv_legs / (b_v * stirrup_sp_mm) if b_v * stirrup_sp_mm > 0 else 0.0

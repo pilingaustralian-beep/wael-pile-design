@@ -98,8 +98,10 @@ def moment_and_distribution(pile, loads, options):
         for z, (Am, Bm, Av, Bv, As, Bs) in sorted(FREE_HEAD_COEFFS.items()):
             depth = z * T
             if depth > L: continue
-            # v3.2.4: same unified factoring for the free-head case.
-            M = options.fos_structural * (Am * H * T) + Bm * Mt
+            # v3.2.4 unified factoring; v3.2.5: |Am| and |Bm| envelopes (same
+            # worst-case logic as the FIXED head - coefficients that flip sign
+            # at large depths must not cancel the accidental moment).
+            M = options.fos_structural * (abs(Am) * H * T) + abs(Bm) * Mt
             Y = (Av * H * T**3 + Bv * Mt * T**2) / (options.E_concrete * 1000 * I) * 1000
             V = As * H + Bs * Mt / T
             M_max = max(M_max, abs(M))
