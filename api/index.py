@@ -7,7 +7,7 @@ objects built EXACTLY like the Streamlit app builds them: same defaults,
 same UCS unit conversions (kPa / MPa / kg/cm2 -> internal kg/cm2), same
 socket-mode pre-rock friction-ignoring logic, same RQD normalization.
 
-Golden parity case (Excel methodology sheet):
+Golden parity case (verified design methodology):
     dia 600 mm, L = 8.0 m, shaft UCS 1500 kPa, toe UCS override 1590 kPa,
     P = 1800 kN  ->  Qu = 3606.39 kN, FoS = 2.004
 
@@ -54,7 +54,7 @@ ROCK_METHOD_EN = {
     "التصاق بسيط (α)": "Simple Adhesion (alpha)",
     "Williams & Pells": "Williams & Pells",
     "Rosenberg & Journeaux": "Rosenberg & Journeaux",
-    "مقارنة الطرق الثلاث (الأصغر)": "Comparative minimum (Excel 4.2.2)",
+    "مقارنة الطرق الثلاث (الأصغر)": "Comparative minimum (worst case)",
 }
 
 TYPE_MAP = {"sand": SoilType.SAND, "clay": SoilType.CLAY, "rock": SoilType.ROCK}
@@ -518,7 +518,7 @@ def action_length_study(payload: dict):
             f"No length in the scanned range {L_lo:.1f}-{L_hi:.1f} m achieves the required "
             f"FoS >= {options.fos_geotech:.2f}. Deepen the socket, verify the ground data, or "
             f"justify a lower required FoS (BS 8004:1986 works with 2.0-3.0; 2.0 is acceptable "
-            f"with load tests or well-known ground, as the Excel methodology did)."
+            f"with load tests or well-documented ground)."
         )
     elif min_pass <= L_lo + 1e-9:
         note = (

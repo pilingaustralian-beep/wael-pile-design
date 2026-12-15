@@ -419,6 +419,12 @@ function drawCharts(d) {
         yaxis: { ...PLOT_LAYOUT.yaxis, title: { text: "Depth (m)", autorange: "reversed" } },
         yaxis2: { overlaying: "y", side: "right", showgrid: false, title: { text: "Shear (kN)" } },
         legend: { orientation: "h", y: -0.25 } }, { responsive: true });
+    // v3.2.2: numeric table restored under the chart (same values as the report §4.2)
+    $("moment-table").innerHTML = `<table class="data-table"><thead><tr>
+        <th>Depth x (m)</th><th>M (kN·m)</th><th>Deflection y (mm)</th><th>Shear V (kN)</th></tr></thead><tbody>` +
+      d.lateral.curve.map(c => `<tr><td class="num">${c[0].toFixed(2)}</td><td class="num">${c[1].toFixed(1)}</td>
+        <td class="num">${c[2].toFixed(2)}</td><td class="num">${c[3].toFixed(1)}</td></tr>`).join("") +
+      `</tbody></table>`;
   }
 }
 
@@ -545,7 +551,7 @@ function renderReport(d, figs) {
   let html = `
     <div class="rp-cover">
       <div class="rp-cover-title">BORED PILE DESIGN</div>
-      <div class="rp-cover-sub">Detailed Calculation Report — for Consultant Review &amp; Authority Approval</div>
+      <div class="rp-cover-sub">Detailed Calculation Report</div>
       <table class="rp-meta"><tbody>
         <tr><td>Project</td><td>${r.project}</td><td>Report date</td><td>${r.date}</td></tr>
         <tr><td>Job No.</td><td>${r.job}</td><td>Prepared by</td><td>Eng. Wael Radwan</td></tr>

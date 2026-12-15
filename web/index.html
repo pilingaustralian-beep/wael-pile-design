@@ -99,7 +99,7 @@
         </label>
         <label class="span2">Rock socket friction method
           <select id="set-rock-method">
-            <option value="min_all" selected>Comparative — minimum of all methods (Excel)</option>
+            <option value="min_all" selected>Comparative — minimum of all methods (worst case)</option>
             <option value="rosenberg">Rosenberg &amp; Journeaux</option>
             <option value="williams">Williams &amp; Pells</option>
             <option value="adhesion">Simple Adhesion (α × UCS)</option>
@@ -119,35 +119,34 @@
           q<sub>uc</sub> by a method-specific reduction factor, then multiplied by an <b>RQD correction</b>
           β<sub>RQD</sub> applied by the engine to all methods: RQD ≥ 75% → 1.0 · 50–75% → 0.7 · &lt; 50% → 0.3.
           End bearing is independent of this choice: it always uses N<sub>cr</sub> from RQD (Rosenberg &amp; Journeaux
-          table: ≥ 75% → 4.5 · 50–75% → 3.0 · &lt; 50% → 1.0) — identical to the Excel methodology's adopted minimum
-          q<sub>b</sub> = (q<sub>uc</sub>/2)·N<sub>c</sub> = 0.5 × 9 × q<sub>uc</sub>.</p>
+          table: ≥ 75% → 4.5 · 50–75% → 3.0 · &lt; 50% → 1.0) — the same minimum adopted by the
+          q<sub>b</sub> = (q<sub>uc</sub>/2)·N<sub>c</sub> = 0.5 × 9 × q<sub>uc</sub> form.</p>
           <table class="guide-table">
             <thead><tr><th>Method</th><th>Equation (engine)</th><th>When to use</th></tr></thead>
             <tbody>
               <tr><td><b>Comparative — minimum of all</b> <span class="chip">default</span></td>
                   <td>Computes ALL methods below and adopts the <b>smallest</b> q<sub>s</sub> (worst case), each
                       × β<sub>RQD</sub></td>
-                  <td>The correct design procedure, per the Excel methodology §4.2.2: it compared the three published
-                      methods (0.361 / 0.300 / 0.375 N/mm²) and adopted the minimum 0.300 N/mm². The report prints the
-                      full comparison table.</td></tr>
+                  <td>The recommended design procedure: all published methods are computed and the smallest
+                      (worst-case) value is adopted. The report prints the full comparison table.</td></tr>
               <tr><td><b>Rosenberg &amp; Journeaux</b></td>
                   <td>Weak rock (q<sub>uc</sub> &lt; 5 MPa): q<sub>s</sub> = α · 0.5 · q<sub>uc</sub> · β<sub>RQD</sub><br>
                       Strong rock (≥ 5 MPa): q<sub>s</sub> = 0.05 · q<sub>uc</sub> · β<sub>RQD</sub></td>
-                  <td>Single-method run (for sensitivity checks): α = 0.4 reproduces the Excel's "Terzaghi adhesion"
+                  <td>Single-method run (for sensitivity checks): α = 0.4 reproduces the "Terzaghi adhesion" form
                       exactly (q<sub>s</sub> = 0.4 × ½ × 1500 = 300 kPa). α is entered per layer in the
                       <b>α rock</b> column.</td></tr>
               <tr><td><b>Williams &amp; Pells</b> (1980)</td>
                   <td>q<sub>s</sub> = α<sub>chart</sub> · q<sub>uc</sub> · β<sub>RQD</sub></td>
-                  <td>Single-method run: when you have the W&amp;P design chart α for your rock (the Excel comparison
-                      used α = 0.37 with its own RQD correction 0.65).</td></tr>
+                  <td>Single-method run: when you have the W&amp;P design chart α for your rock (the comparative
+                      procedure uses α = 0.37 with its own RQD correction 0.65).</td></tr>
               <tr><td><b>Simple Adhesion (α × q<sub>uc</sub>)</b></td>
                   <td>q<sub>s</sub> = α · q<sub>uc</sub> · β<sub>RQD</sub></td>
                   <td>Single-method run: the most direct form — use when the geotechnical report states an
                       adhesion/roughness factor explicitly.</td></tr>
             </tbody>
           </table>
-          <p><b>Which should I pick?</b> Keep the default <b>Comparative — minimum of all</b>: it is the procedure the
-          approved Excel methodology used (compute every published method, adopt the smallest = worst case). The
+          <p><b>Which should I pick?</b> Keep the default <b>Comparative — minimum of all</b>: it computes every
+          published method and adopts the smallest (worst case). The
           single-method options remain for sensitivity checks. All methods share the same end-bearing rule
           (N<sub>cr</sub> from RQD), so the choice affects only the socket friction Q<sub>s</sub>.</p>
         </div>
@@ -173,7 +172,7 @@
       </div>
       <p class="hint">Rock rows: <b>φ/Cu/UCS</b> holds the UCS (in the selected unit) and <b>α rock</b> the friction reduction factor.</p>
       <div class="row-actions">
-        <button id="btn-sample" class="btn ghost" type="button">Load sample (Excel case)</button>
+        <button id="btn-sample" class="btn ghost" type="button">Load sample (verified case)</button>
         <button id="btn-export" class="btn ghost" type="button">Export JSON</button>
         <button id="btn-import" class="btn ghost" type="button">Import JSON</button>
         <input id="file-import" type="file" accept=".json" hidden>
@@ -191,7 +190,7 @@
   <section class="results">
     <div id="placeholder" class="placeholder card">
       <h3>No results yet</h3>
-      <p>Load the sample project (the verified Excel case: Ø600 × 8.0 m, toe UCS 1590&nbsp;kPa) and press <b>Calculate</b>. Expected: Qu = 3,606.4&nbsp;kN = 360.6&nbsp;t, FoS = 2.00.</p>
+      <p>Load the sample project (the verified reference case: Ø600 × 8.0 m, toe UCS 1590&nbsp;kPa) and press <b>Calculate</b>. Expected: Qu = 3,606.4&nbsp;kN = 360.6&nbsp;t, FoS = 2.00.</p>
     </div>
 
     <div id="results-area" hidden>
@@ -248,13 +247,17 @@
       <section class="card">
         <h2>Lateral Response (Reese–Matlock)</h2>
         <div id="moment-chart"></div>
+        <details class="guide">
+          <summary>ⓘ Numeric table — moment, shear &amp; deflection vs depth</summary>
+          <div class="guide-body"><div id="moment-table"></div></div>
+        </details>
       </section>
     </div>
   </section>
 </main>
 
 <footer class="footer">
-  Pile Design Suite v3.2 · engine v2.7 (golden-parity verified against the Excel methodology) · Deployed free on Vercel · Developed by Eng. Wael Radwan
+  Pile Design Suite v3.2 · engine v2.7 (golden-parity verified methodology) · Deployed free on Vercel · Developed by Eng. Wael Radwan
 </footer>
 
 <div id="report-overlay" hidden>

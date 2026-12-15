@@ -40,7 +40,7 @@ def _rock_skin_friction(layer: SoilLayer, quc_kpa: float, beta_q: float):
         f_rj = 0.25 * quc_kpa * beta_q
         f_eng = (alpha * 0.5 * quc_kpa * beta_q) if quc_kpa < 5000 else (0.05 * quc_kpa * beta_q)
         fs = min(f_wp, f_terz, f_rj, f_eng)
-        note = (f"Comparative (Excel 4.2.2, all x beta_rqd({beta_q})): "
+        note = (f"Comparative (all published methods, x beta_rqd({beta_q})): "
                 f"W&P alpha({alpha})*quc = {f_wp:.1f} | Terzaghi 0.4*(quc/2) = {f_terz:.1f} | "
                 f"R&J 0.25*quc = {f_rj:.1f} | Engine Rosenberg = {f_eng:.1f} "
                 f"-> min = {fs:.2f} kPa")

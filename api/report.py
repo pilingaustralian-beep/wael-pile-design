@@ -4,17 +4,16 @@
 Pure FORMATTING layer: takes the already-computed results (from the SAME
 engine run that feeds the screen - no recalculation happens here, so the
 report can never disagree with the on-screen numbers) and assembles an
-English, consultant-ready, A4-printable report that follows the structure of
-the approved project Excel sheet ("design with tension"):
+English, A4-printable calculation report (calculations and code references
+only - no external workbook references):
 
-    1. Design data                 (Excel title block)
-    2. Soil profile                (Excel 4.1)
-    3. Geotechnical capacity       (Excel 4.2 - Qs / Qb / Qu / FoS, tension)
-    4. Structural design           (Excel 3.0-3.6 - stress, Eq 38, moment,
-                                    reinforcement, links, bond)
-    5. Settlement                  (Excel 4.3 - S1 + S2 + S3)
-    6. Summary of checks + notes   (Excel 4.2.3 conclusion)
-    7. Signature block
+    1. Design data
+    2. Soil profile
+    3. Geotechnical capacity       (Qs / Qb / Qu / FoS, tension)
+    4. Structural design           (stress, Eq 38, moment, reinforcement, links)
+    5. Settlement                  (S1 + S2 + S3)
+    6. Summary of checks + notes
+    (client inserts the drawings section before the notes and renumbers)
 
 Every block is a small dict; the web frontend renders it. HTML strings are
 produced here (values are numbers or engine-emitted strings; user text is
@@ -87,10 +86,10 @@ def build_report(c, payload, study=None):
 
     quc_unit = set_.get("quc_unit", "MPa")
     toe_raw = set_.get("quc_toe", 0) or 0
-    method_name = {"min_all": "Comparative minimum — all methods computed, smallest adopted (Excel §4.2.2)",
+    method_name = {"min_all": "Comparative minimum — all published methods computed, smallest adopted (worst case)",
                    "rosenberg": "Rosenberg & Journeaux", "williams": "Williams & Pells",
                    "adhesion": "Simple Adhesion (α × q<sub>uc</sub>)"}.get(
-                      str(set_.get("rock_method", "min_all")).lower(), "Comparative minimum (Excel §4.2.2)")
+                      str(set_.get("rock_method", "min_all")).lower(), "Comparative minimum (worst case)")
 
     # ================================================== 1. design data ====
     b = [table(["Parameter", "Value", "Parameter", "Value"], [
@@ -105,7 +104,7 @@ def build_report(c, payload, study=None):
         ["Horizontal load H", f"{_f(loads.horizontal, 1)} kN", "Min. reinf. baseline ρ", f"{_f(rho_min_ui)}% (BS 8110 cl. 3.12.5.3)"],
     ]),
         note(f"Socket analysis mode: {'ON' if c['socket_mode'] else 'OFF'} - skin friction of layers above the first rock is "
-             f"{'ignored' if c['socket_mode'] else 'included'} (Excel methodology: only the rock socket contributes shaft resistance). "
+             f"{'ignored' if c['socket_mode'] else 'included'} (in socket mode only the rock socket contributes shaft resistance). "
              f"Rock socket friction method: <b>{method_name}</b>. Lateral analysis: simplified Reese–Matlock, "
              f"n<sub>h</sub> = {_f(options.nh, 1)} MN/m³, pile head {'FIXED (restrained by pile cap & tie beams)' if options.head_type == PileHeadType.FIXED else 'FREE'}. "
              f"Toe UCS override: {_f(toe_raw, 2)} {quc_unit}" + ("" if toe_raw > 0 else " (not used - toe layer UCS governs)") + "."),
@@ -126,8 +125,8 @@ def build_report(c, payload, study=None):
     sec("Soil Profile (from ground surface, depths positive downward)", [
         table(["Layer", "Type", "Top (m)", "Bottom (m)", "Thk. (m)", "γ (kN/m³)",
                "φ° / C<sub>u</sub> / q<sub>uc</sub>", "E<sub>s</sub> (kPa)", "RQD", "Shaft friction"], rows),
-        note("Strength values are used as reported (worst-case / minimum reported values, as adopted in the Excel "
-             "methodology). UCS entered in " + quc_unit + " and converted internally (1 MPa = 10.197 kg/cm²)."),
+        note("Strength values are used as reported (worst-case / minimum reported values, adopted for design). "
+             "UCS entered in " + quc_unit + " and converted internally (1 MPa = 10.197 kg/cm²)."),
     ])
 
     # ============================================ 3. geotechnical =========
@@ -138,8 +137,8 @@ def build_report(c, payload, study=None):
         b.append(eq(f"Socket length L<sub>s</sub> = {_f(toe_depth)} − {_f(rock_top)} = <b>{_f(socket_len)} m</b>;  "
                     f"A<sub>s</sub> = π·D·L<sub>s</sub> = π × {_f(D_m, 3)} × {_f(socket_len)} = <b>{_f(As_socket*1e6, 0)} mm²</b>"))
     if c["socket_mode"]:
-        b.append(note("Overburden shaft friction above the rock is ignored (socket analysis mode), consistent with the "
-                      "Excel methodology where Q<sub>s</sub> = A<sub>s</sub>·q<sub>s</sub> uses the socket area only."))
+        b.append(note("Overburden shaft friction above the rock is ignored (socket analysis mode): "
+                      "Q<sub>s</sub> = A<sub>s</sub>·q<sub>s</sub> uses the rock-socket area only."))
     seg_rows = []
     type_en = {"رمل": "Sand", "طين": "Clay", "صخر": "Rock"}
     for seg in g["Segments"]:
@@ -150,7 +149,7 @@ def build_report(c, payload, study=None):
     b.append(table(["Layer", "Type", "L<sub>s</sub> (m)", "A<sub>s</sub> (m²)", "Design equation", "Q<sub>s</sub> (kN)"], seg_rows))
     b.append(eq(f"<b>Q<sub>s</sub> = Σ Q<sub>s,i</sub> = {_f(g['Qs'], 2)} kN</b>  ({_f(g['Qs']/9.80665, 1)} t)"))
 
-    # v3.2: comparative-minimum mode (Excel 4.2.2) - show the method comparison
+    # v3.2: comparative-minimum mode - show the method comparison
     comp = [seg for seg in g["Segments"] if "Comparative" in seg["Formula"]]
     if comp:
         for seg in comp:
@@ -179,17 +178,17 @@ def build_report(c, payload, study=None):
                 rows.append([lbl, _esc(val), "← <b>adopted (minimum)</b>" if is_min else ""])
             b.append(table([f"Socket friction comparison — layer '{_esc(seg['Layer'])}' (each candidate × β<sub>RQD</sub>)",
                             "q<sub>s</sub> (kPa)", ""], rows))
-        b.append(note("Excel methodology §4.2.2 procedure: ALL published methods are computed and the "
-                      "<b>minimum</b> socket friction is adopted (worst case) — the same procedure that adopted "
-                      "q<sub>s</sub> = 0.300 N/mm² from the three compared values 0.361 / 0.300 / 0.375 N/mm². "
-                      "End bearing is independent of this comparison (N<sub>cr</sub> from RQD)."))
+        b.append(note("Comparative procedure: ALL published socket-friction methods are computed for each rock layer "
+                      "and the <b>minimum</b> value is adopted (worst case). End bearing is independent of this "
+                      "comparison (N<sub>cr</sub> from RQD)."))
 
     b.append(eq(_pretty(c["toe_note"]) + f" = <b>{_f(g['Qb'], 2)} kN</b>"))
     b.append(note("N<sub>cr</sub> is read from the RQD (Rosenberg &amp; Journeaux) table adopted by the engine: "
                   "RQD ≥ 75% → 4.5; 50–75% → 3.0; &lt; 50% → 1.0. For RQD ≥ 75% this is numerically identical to the "
-                  "Excel methodology's adopted minimum end bearing, q<sub>b</sub> = C·N<sub>c</sub> = (q<sub>uc</sub>/2)·9 "
-                  "(Terzaghi): 0.5 × 9 = 4.5. "
-                  + (f"The toe uses a separate UCS override of {_f(toe_raw, 2)} {quc_unit} (Excel: shaft 1500 kPa vs toe 1590 kPa)."
+                  "Terzaghi form of the weak-rock end bearing, q<sub>b</sub> = C·N<sub>c</sub> = (q<sub>uc</sub>/2)·9 "
+                  "(0.5 × 9 = 4.5). "
+                  + (f"The toe uses a separate UCS override of {_f(toe_raw, 2)} {quc_unit} (shaft and toe UCS may differ "
+                     f"when the borehole shows stronger material at the toe)."
                      if toe_raw > 0 else "The toe q<sub>uc</sub> is the UCS of the layer containing the pile toe.")))
     b.append(eq(f"<b>Q<sub>u</sub> = Q<sub>s</sub> + Q<sub>b</sub> = {_f(g['Qs'], 2)} + {_f(g['Qb'], 2)} = "
                 f"{_f(g['Qu'], 2)} kN</b>  ({_f(g['Qu']/9.80665, 1)} t)"))
@@ -199,8 +198,8 @@ def build_report(c, payload, study=None):
                      (f"Factor of safety {g['FoS']:.3f} ≥ {_f(fos_req)} - geotechnical capacity ADEQUATE."
                       if g["FoS"] >= fos_req else
                       f"Factor of safety {g['FoS']:.3f} &lt; {_f(fos_req)} required - INCREASE pile length / diameter, "
-                      f"or justify a lower FoS per BS 8004:1986 (works with 2.0–3.0; 2.0 is acceptable when justified by "
-                      f"preliminary load tests, as practised in the Excel methodology).")))
+                      f"or justify a lower FoS per BS 8004:1986 (works with 2.0–3.0; 2.0 is acceptable when justified "
+                      f"by preliminary load tests).")))
     b.append(eq(f"Allowable (safe) working load: Q<sub>all</sub> = Q<sub>u</sub> / {_f(fos_req)} = <b>{_f(g['Qall'], 1)} kN</b> "
                 f"vs applied P = {_f(P, 1)} kN"))
 
@@ -219,12 +218,13 @@ def build_report(c, payload, study=None):
     b = [
         eq(f"Working stress: f<sub>w</sub> = P / A<sub>c</sub> = {_f(P, 0)} × 10³ / {_f(Ac, 0)} = "
            f"<b>{st['working_stress_mpa']:.3f} N/mm²</b> ≤ 0.25 f<sub>cu</sub> = 0.25 × {_f(fcu, 0)} = {_f(st['allowable_stress_mpa'], 1)} N/mm²"),
-        verdict(st["concrete_stress_ok"], "Concrete working stress within the BS 8004:1986 §7.4.3.3.1 limit (25% of cube strength)."
+        verdict(st["concrete_stress_ok"], "Concrete working stress within the 0.25·f<sub>cu</sub> working-stress limit "
+                "adopted for bored piles (BS 8004:1986 practice)."
                 if st["concrete_stress_ok"] else "Concrete working stress EXCEEDS 0.25 fcu - increase diameter or concrete grade."),
         eq(f"Ultimate stress: 1.5·P / A<sub>c</sub> = <b>{1.5*st['working_stress_mpa']:.3f} N/mm²</b> ≤ {_f(st['allowable_stress_mpa'], 1)} N/mm² "
            + ("<b>OK</b>" if 1.5*st["working_stress_mpa"] <= st["allowable_stress_mpa"] else "- <b>EXCEEDS</b>")),
 
-        p("<b>4.1 Ultimate axial capacity - BS 8110:1997 Eq. 38</b> (exact Excel methodology, net concrete area):"),
+        p("<b>4.1 Ultimate axial capacity - BS 8110:1997 Eq. 38</b> (net concrete area):"),
         eq(f"N = 0.4 f<sub>cu</sub>·A<sub>c</sub> + 0.8 f<sub>y</sub>·A<sub>s</sub>   (Eq 38, BS 8110:1997)"),
         eq(f"A<sub>c</sub> = A<sub>gross</sub> − A<sub>s</sub> = {_f(Ac, 1)} − {_f(Asc, 1)} = <b>{_f(Ac - Asc, 1)} mm²</b> (Net Area)"),
         eq(f"N = 0.4 × {_f(fcu, 0)} × {_f(Ac - Asc, 1)} + 0.8 × {_f(fy, 0)} × {_f(Asc, 1)} = "
@@ -233,7 +233,7 @@ def build_report(c, payload, study=None):
         eq(f"Safe N = N / 1.5 = <b>{_f(st['N_safe_kn'], 1)} kN</b> vs applied P = {_f(P, 1)} kN "
            f"→ utilization {_f(100*st['utilization_vs_safe'], 1)}%"),
         verdict(st["utilization_vs_safe"] <= 1.0,
-                "The pile is structurally safe to carry the applied working load (Excel §3.0 conclusion)."
+                "The pile is structurally safe to carry the applied working load."
                 if st["utilization_vs_safe"] <= 1.0 else
                 "Applied load EXCEEDS the safe axial capacity - increase section or reinforcement."),
     ]
@@ -283,7 +283,7 @@ def build_report(c, payload, study=None):
     b.append(verdict(st["rho_ok"], "Longitudinal reinforcement ADEQUATE (governing requirement satisfied)."
                      if st["rho_ok"] else "Reinforcement INSUFFICIENT - add bars or increase bar diameter."))
     if T > 0:
-        b.append(eq(f"Uplift steel (Excel §3.3): A<sub>s,req</sub> = 2.0 × T / (0.85·f<sub>y</sub>) = 2 × {_f(T*1000, 0)} / "
+        b.append(eq(f"Uplift steel (working-stress method): A<sub>s,req</sub> = 2.0 × T / (0.85·f<sub>y</sub>) = 2 × {_f(T*1000, 0)} / "
                     f"(0.85 × {_f(fy, 0)}) = <b>{_f(st['as_uplift_req_mm2'], 1)} mm²</b> ≤ provided {_f(Asc, 1)} mm²"))
         b.append(verdict(st["uplift_ok"], "Uplift reinforcement ADEQUATE." if st["uplift_ok"] else
                          "Uplift reinforcement INSUFFICIENT."))
@@ -291,20 +291,20 @@ def build_report(c, payload, study=None):
     clear_cc = math.pi * (dia - 2 * pile.cover) / max(bar_num, 1)
     clear_sp = clear_cc - bar_dia
     ok_sp = 0 < clear_sp <= 300
-    b.append(eq(f"Clear spacing (Excel §3.4): s<sub>c.c</sub> = π(D−2·cover)/n = π × ({_f(dia, 0)} − {_f(2*pile.cover, 0)}) / {bar_num} = "
+    b.append(eq(f"Clear spacing (code limit 300 mm): s<sub>c.c</sub> = π(D−2·cover)/n = π × ({_f(dia, 0)} − {_f(2*pile.cover, 0)}) / {bar_num} = "
                 f"{_f(clear_cc, 1)} mm → clear = {_f(clear_sp, 1)} mm ≤ 300 mm (BS 8110 Art. 3.12.11.2.4) "
                 + ("<b>OK</b>" if ok_sp else "- <b>EXCEEDS</b>")))
-    b.append(eq(f"Anchorage into pile cap (Excel §3.5, BS 8110 Table 3.27, f<sub>cu</sub> 40): 50 × Ø = 50 × {_f(bar_dia, 0)} = "
+    b.append(eq(f"Anchorage into pile cap (BS 8110 Table 3.27): 50 × Ø = 50 × {_f(bar_dia, 0)} = "
                 f"<b>{_f(50*bar_dia, 0)} mm</b>"))
     sp_lim = min(12 * bar_dia, dia, 300)
-    b.append(eq(f"Links (Excel §3.6): Ø{_f(stirrup_dia, 0)} @ {_f(stirrup_sp, 0)} mm ≤ limit min(12Ø, D, 300) = {_f(sp_lim, 0)} mm"))
+    b.append(eq(f"Links (transverse reinforcement): Ø{_f(stirrup_dia, 0)} @ {_f(stirrup_sp, 0)} mm ≤ limit min(12Ø, D, 300) = {_f(sp_lim, 0)} mm"))
     b.append(verdict(st["stirrup"]["ok"], "Link spacing within the code limit." if st["stirrup"]["ok"] else
                      "Link spacing EXCEEDS the code limit - tighten links."))
     asv_req = 0.4 * dia * stirrup_sp / (0.95 * fy)
     asv_prov = 2 * math.pi * stirrup_dia ** 2 / 4
     b.append(eq(f"Shear reinforcement: A<sub>sv</sub> ≥ 0.4·b<sub>v</sub>·s<sub>v</sub>/(0.95·f<sub>yv</sub>) = "
                 f"0.4 × {_f(dia, 0)} × {_f(stirrup_sp, 0)} / (0.95 × {_f(fy, 0)}) = <b>{_f(asv_req, 1)} mm²</b> ≤ "
-                f"2-leg Ø{_f(stirrup_dia, 0)} = {_f(asv_prov, 1)} mm² <b>OK</b> (nominal links govern, Excel §3.6)"))
+                f"2-leg Ø{_f(stirrup_dia, 0)} = {_f(asv_prov, 1)} mm² <b>OK</b> (nominal links govern)"))
     sec("Structural Design", b)
 
     # ============================================= 5. settlement ==========
@@ -325,7 +325,7 @@ def build_report(c, payload, study=None):
         eq(f"<b>Total anticipated settlement S = S<sub>1</sub> + S<sub>2</sub> + S<sub>3</sub> = {g['Settlement']:.2f} mm</b>"),
         note("These figures are calculated using the data available from the soil report; the actual conditions may vary "
              "with the practical aspects and limitations of the piling operation. Residual settlement is best confirmed "
-             "by the preliminary/working pile load tests (Excel §4.3 closing note)."),
+             "by the preliminary/working pile load tests."),
     ]
     sec("Settlement Estimate", b)
 
@@ -380,20 +380,18 @@ def build_report(c, payload, study=None):
 
     # ============================================= notes + signatures ==
     sec("Notes, References & Certification", [
-        p("<b>References:</b> BS 8004:1986 (Code of practice for foundations) §7.4.2.5.4, §7.4.3.3.1; "
-          "BS 8110-1:1997 (Structural use of concrete) Eq. 38, cl. 3.12.5.3, cl. 3.12.11.2.4, Table 3.27, Chart 14 "
-          "(Circular column charts); Tomlinson, \"Pile Design and Construction Practice\", 3rd ed. 1987 "
-          "(Reese &amp; Matlock coefficients); Rosenberg &amp; Journeaux (1976) / Williams &amp; Pells (1980) rock-socket "
-          "design charts; Vesic (1977) settlement distribution factors; IBC 2009."),
+        p("<b>References:</b> BS 8004:1986 (Code of practice for foundations — piling tolerances 1 in 75 from vertical "
+          "/ 75 mm positional; FoS 2.0–3.0 with load-test justification); BS 8110-1:1997 (Structural use of concrete) "
+          "Eq. 38, cl. 3.12.5.3, Table 3.27, Chart 14 (circular column charts); Tomlinson, \"Pile Design and "
+          "Construction Practice\", 3rd ed. 1987 (Reese &amp; Matlock coefficients); Rosenberg &amp; Journeaux (1976) / "
+          "Williams &amp; Pells (1980) rock-socket design methods; Vesic (1977) settlement distribution factors; IBC 2009."),
 
         p("<b>Method statement:</b> Shaft friction and end bearing are computed per layer. In the comparative "
           "socket mode ALL published methods (Williams &amp; Pells, Terzaghi adhesion, Rosenberg &amp; Journeaux) are "
-          "computed and the <b>minimum</b> resulting capacity is adopted (worst case) — the exact procedure of the "
-          "Excel methodology §4.2.2. The α factor and RQD reduction β<sub>RQD</sub> follow the values entered from "
-          "the borehole data."),
+          "computed and the <b>minimum</b> resulting capacity is adopted (worst case). The α factor and RQD "
+          "reduction β<sub>RQD</sub> follow the values entered from the borehole data."),
 
-        p("<b>Units:</b> kN throughout; 1 t = 9.80665 kN (the legacy Excel sheet used 1 t = 10 kN, a ~2% difference in "
-          "tonne display only - kN values are identical)."),
+        p("<b>Units:</b> kN throughout; 1 t = 9.80665 kN (exact SI conversion)."),
     ])
 
     return {"project": _esc(proj.get("name", "—")), "job": _esc(proj.get("job_number", "—")),
