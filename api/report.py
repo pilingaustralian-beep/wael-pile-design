@@ -107,7 +107,8 @@ def build_report(c, payload, study=None):
              f"{'ignored' if c['socket_mode'] else 'included'} (in socket mode only the rock socket contributes shaft resistance). "
              f"Rock socket friction method: <b>{method_name}</b>. Lateral analysis: simplified Reese–Matlock, "
              f"n<sub>h</sub> = {_f(options.nh, 1)} MN/m³, pile head {'FIXED (restrained by pile cap & tie beams)' if options.head_type == PileHeadType.FIXED else 'FREE'}. "
-             f"Toe UCS override: {_f(toe_raw, 2)} {quc_unit}" + ("" if toe_raw > 0 else " (not used - toe layer UCS governs)") + "."),
+             f"Toe UCS override: {_f(toe_raw, 2)} {quc_unit}" + ("" if toe_raw > 0 else " (not used - toe layer UCS governs)") +
+             f". Uplift upgrades (Phase 1-b): <b>{'ON' if getattr(options, 'uplift_upgrades', False) else 'OFF (v3.2.5 basis)'}</b>."),
     ]
     sec("Design Data", b)
 
@@ -212,6 +213,39 @@ def build_report(c, payload, study=None):
                       if T > 0 and g["FoS_tension"] >= fos_t_req else
                       ("No tension load applied - check not governing." if T <= 0 else
                        f"Tension FoS {g['FoS_tension']:.2f} &lt; {_f(fos_t_req)} - INCREASE socket length."))))
+
+    # v3.2.6 Phase 1-b: uplift upgrades detail (only when the switch is ON)
+    ud = g.get("uplift_detail")
+    if ud:
+        b.append(p("<b>3.1 Uplift upgrades (Phase 1-b, peer-approved):</b>"))
+        b.append(eq(f"Tension skin reduction ξ: sand × {_f(ud['xi_sand'])}, clay × {_f(ud['xi_clay'])}, "
+                    f"rock socket 1.00 (governed by the breakout cone + K<sub>r</sub>)"))
+        b.append(table(["Rock breakout cone (Tomlinson 1994, θ = 30°)", "Value"], [
+            ["Socket (rock) height h<sub>rock</sub>", f"{_f(ud['h_rock'])} m"],
+            ["Frustum top radius R<sub>top</sub> = D/2 + h·tanθ", f"{_f(ud['R_top'], 3)} m"],
+            ["Frustum volume V = π·(R<sub>top</sub>³ − (D/2)³)/(3·tanθ)", f"{_f(ud['V_cone'], 3)} m³"],
+            ["Cone weight W<sub>cone</sub> = γ′<sub>r</sub>·V (γ′ = γ − 9.81 below GWT)", f"{_f(ud['W_cone'], 1)} kN"],
+            ["Overburden column π·R<sub>top</sub>²·σ′<sub>v,eff</sub> above the cone top", f"{_f(ud['W_ov'], 1)} kN"],
+            [f"Cone surface adhesion τ·A<sub>lat</sub> (τ = {_f(ud['tau_cone'], 1)} kPa; 0 = cracked rock)",
+             f"{_f(ud['tau_force'], 1)} kN"],
+            ["<b>Q<sub>cone</sub> = W<sub>cone</sub> + W<sub>ov</sub> + τ·A<sub>lat</sub></b>", f"<b>{_f(ud['Q_cone'], 1)} kN</b>"],
+            ["Socket tension skin Q<sub>s,t,rock</sub>", f"{_f(ud['rock_skin_tens'], 1)} kN"],
+            ["E<sub>m</sub> (rock mass modulus, thickness-weighted)", f"{_f(ud['E_m_MNm2'], 1)} MN/m²"],
+            ["K<sub>r</sub> = (E<sub>c</sub>/E<sub>m</sub>)·(D<sub>s</sub>/L<sub>s</sub>)² (Kulhawy &amp; Carter 1992b)",
+             f"{ud['K_r']:.2f} → resistance ×{_f(ud['kappa'], 2)}"],
+            ["<b>Governing rock uplift = κ<sub>r</sub>·min(Q<sub>s,t</sub>, Q<sub>cone</sub>)</b>",
+             f"<b>{_f(ud['rock_governing'], 1)} kN</b>"],
+        ]))
+        b.append(note("The breakout-cone mechanism applies to a <b>single isolated pile</b>: in closely-spaced groups "
+                      "the cones overlap and the uplift resistance must be re-assessed for the group. K<sub>r</sub> ≥ 4 "
+                      "mobilizes the full resistance; a flexible socket (K<sub>r</sub> &lt; 4) is reduced to 0.7× "
+                      "(Kulhawy &amp; Carter 1992b)."))
+        b.append(eq(f"Net pile weight W′ = A<sub>b</sub>·({ud['gamma_concrete']:.0f} kN/m³ × {_f(ud['dry_len'])} m dry + "
+                    f"({ud['gamma_concrete']:.0f} − 9.81) kN/m³ × {_f(ud['sub_len'])} m submerged) = "
+                    f"<b>{_f(ud['W_prime'], 1)} kN</b>"))
+        b.append(eq(f"<b>Allowable uplift: Q<sub>all,t</sub> = Q<sub>u,t</sub> / {_f(fos_t_req)} + 0.9·W′ = "
+                    f"{_f(g['Qu_tens'], 1)} / {_f(fos_t_req)} + {_f(0.9 * ud['W_prime'], 1)} = "
+                    f"<b>{_f(g['Qall_tens'], 1)} kN</b></b> vs applied T = {_f(T, 1)} kN"))
     sec("Geotechnical Capacity (Ultimate)", b)
 
     # ============================================= 4. structural ==========
@@ -338,8 +372,9 @@ def build_report(c, payload, study=None):
     b.append(note("Point (M<sub>u</sub>, 1.5·P) must lie inside the rigorous section envelope (0.45·f<sub>cu</sub> rectangular "
                   "block + bilinear steel, exact circular-segment geometry). This protects heavily-axially-loaded piles "
                   "above the balanced point that the separate axial and moment checks cannot reveal. The tension case is "
-                  "checked only when a real horizontal load H is entered together with uplift (the accidental 3%·P and "
-                  "P·e allowances belong to the bearing case)."))
+                  "checked when a real horizontal load H is entered together with uplift (the accidental 3%·P and "
+                  "P·e allowances belong to the bearing case), or - with the Phase 1-b uplift upgrades active - "
+                  "when the pile is uplift-only (P = 0): the tension eccentricity M = 1.5·T·e then acts on the section."))
     b.append(verdict(nm["ok"], "Combined ULS (M, N) verified inside the section envelope."
                      if nm["ok"] else "ULS combination (M, 1.5·P) EXCEEDS the section envelope - increase section or reinforcement."))
     sec("Structural Design", b)
@@ -430,7 +465,8 @@ def build_report(c, payload, study=None):
           "\"Pile Design and Construction Practice\", 3rd ed. 1987 (Reese &amp; Matlock coefficients, fixed-head "
           "F<sub>s</sub> = A<sub>v</sub> − 0.93·B<sub>v</sub>); Rosenberg &amp; Journeaux (1976) / "
           "Williams &amp; Pells (1980) rock-socket design methods; Vesic (1977) / Poulos &amp; Davis (1980) "
-          "shaft-settlement influence factors; IBC 2009."),
+          "shaft-settlement influence factors; Tomlinson (1994, 4th ed.) rock-socket uplift breakout cone "
+          "(θ = 30°, τ = 0 in cracked rock) with Kulhawy &amp; Carter (1992b) socket stiffness K<sub>r</sub>; IBC 2009."),
 
         p("<b>Method statement:</b> Shaft friction and end bearing are computed per layer. In the comparative "
           "socket mode ALL published methods (Williams &amp; Pells, Terzaghi adhesion, Rosenberg &amp; Journeaux) are "

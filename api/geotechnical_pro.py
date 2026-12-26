@@ -56,6 +56,62 @@ def _rock_skin_friction(layer: SoilLayer, quc_kpa: float, beta_q: float):
     return fs, note
 
 
+def _breakout_cone(rock_tens: list, D_m: float, toe_depth: float, gwt_depth: float,
+                   tau_cone: float, theta_deg: float = 30.0):
+    """Tomlinson (1994) breakout frustum for a SINGLE pile socketed in rock
+    under uplift (peer-approved Phase 1-b, item 1-b).
+
+    Apex at the pile toe; the radius grows upward: r(u) = D/2 + u*tan(theta).
+    Cone weight integrates the layer unit weights with the submerged weight
+    gamma' = gamma - 9.81 below the water table (reviewer note 2).
+    tau_cone (kPa) on the lateral frustum surface defaults to 0 (cracked /
+    jointed rock); leave > 0 only for intact massive rock.
+
+    rock_tens entries: {"z_start" (shallower), "z_end" (deeper), "gamma", "es"}
+    for the rock segments that carry tension skin friction.
+    Returns dict with geometry and Q_cone (kN).
+    """
+    th = math.radians(theta_deg)
+    tan_t, cos_t = math.tan(th), math.cos(th)
+    r0 = D_m / 2.0
+    W_cone = 0.0
+    A_lat = 0.0
+    h_top = 0.0
+    es_sum = 0.0
+    for seg in rock_tens:
+        h_top = max(h_top, toe_depth - seg["z_start"])
+        es_sum += (seg["z_end"] - seg["z_start"]) * (seg["es"] or 25000.0)
+        # split the segment at the water table (deeper than GWT = submerged):
+        # above the table -> dry gamma, below -> gamma' = gamma - 9.81
+        zw = gwt_depth
+        if seg["z_start"] >= zw:
+            pieces = [(seg["z_start"], seg["z_end"], seg["gamma"] - 9.81)]
+        elif seg["z_end"] <= zw:
+            pieces = [(seg["z_start"], seg["z_end"], seg["gamma"])]
+        else:
+            pieces = [(seg["z_start"], zw, seg["gamma"]),
+                      (zw, seg["z_end"], seg["gamma"] - 9.81)]
+        for d1, d2, g_eff in pieces:      # d1 shallower, d2 deeper
+            u1 = toe_depth - d2           # smaller u (near the toe)
+            u2 = toe_depth - d1
+            if u2 - u1 <= 1e-12:
+                continue
+            r1, r2 = r0 + u1 * tan_t, r0 + u2 * tan_t
+            # frustum slice: V = integral of pi*r^2 du = pi*(r2^3 - r1^3)/(3 tan)
+            W_cone += g_eff * math.pi * (r2**3 - r1**3) / (3.0 * tan_t)
+            A_lat += math.pi * (r1 + r2) * (u2 - u1) / cos_t
+    R_top = r0 + h_top * tan_t
+    V_cone = math.pi * (R_top**3 - r0**3) / (3.0 * tan_t)
+    tau_force = tau_cone * A_lat
+    h_rock = sum(s["z_end"] - s["z_start"] for s in rock_tens)
+    E_m_MN = (es_sum / h_rock) / 1000.0 if h_rock > 0 else 0.0
+    return {
+        "h_rock": h_rock, "theta_deg": theta_deg, "R_top": R_top,
+        "V_cone": V_cone, "W_cone": W_cone, "A_lat": A_lat,
+        "tau_force": tau_force, "E_m_MNm2": E_m_MN,
+    }
+
+
 def calculate_layered_bearing(layers: list[SoilLayer], pile: PileGeometry, loads: Loads, options: DesignOptions):
     """
     Calculates bearing capacity by iterating through soil layers.
@@ -64,6 +120,14 @@ def calculate_layered_bearing(layers: list[SoilLayer], pile: PileGeometry, loads
     total_Qs_comp = 0.0
     total_Qs_tens = 0.0
     Qb = 0.0
+    # v3.2.6 Phase 1-b: uplift upgrades (master switch OFF -> v3.2.5 path)
+    uplift_on = bool(getattr(options, "uplift_upgrades", False))
+    xi_sand = max(0.0, min(1.0, float(getattr(options, "xi_sand", 0.75))))
+    xi_clay = max(0.0, min(1.0, float(getattr(options, "xi_clay", 1.0))))
+    tau_cone = max(0.0, float(getattr(options, "tau_cone", 0.0)))
+    gamma_c = max(1.0, float(getattr(options, "gamma_concrete", 24.0)))
+    rock_tens = []          # rock segments in tension contact (breakout cone)
+    rock_skin_tens = 0.0    # tension skin of the rock socket (pre-cone)
     segments_summary = []
     toe_note = "Toe bearing not calculated (check depths)"
     toe_Es = None  # v2.5: Es of the layer containing the toe (for settlement s2)
@@ -147,7 +211,20 @@ def calculate_layered_bearing(layers: list[SoilLayer], pile: PileGeometry, loads
 
             qs_layer = f_s * As_seg
             total_Qs_comp += qs_layer
-            total_Qs_tens += qs_layer
+            # v3.2.6 Phase 1-b: tension skin may differ from compression skin
+            # (xi reduction on granular/cohesive layers; the rock socket is
+            # governed by the breakout cone + Kr below). The COMPRESSION path
+            # is untouched in every case.
+            qs_tens_layer = qs_layer
+            if uplift_on and layer.soil_type == SoilType.SAND:
+                qs_tens_layer *= xi_sand
+            elif uplift_on and layer.soil_type == SoilType.CLAY:
+                qs_tens_layer *= xi_clay
+            elif uplift_on and layer.soil_type == SoilType.ROCK:
+                rock_tens.append({"z_start": z_start, "z_end": z_end,
+                                  "gamma": layer.gamma, "es": layer.Es})
+                rock_skin_tens += qs_tens_layer
+            total_Qs_tens += qs_tens_layer
 
             segments_summary.append({
                 "Layer": layer.name,
@@ -270,8 +347,51 @@ def calculate_layered_bearing(layers: list[SoilLayer], pile: PileGeometry, loads
 
     Qu_comp = total_Qs_comp + Qb
     Qall_comp = Qu_comp / options.fos_geotech if options.fos_geotech > 0 else 0.0
-    Qu_tens = total_Qs_tens
-    Qall_tens = Qu_tens / (options.fos_geotech * 1.5) if options.fos_geotech > 0 else 0.0
+
+    # v3.2.6 Phase 1-b: uplift resistance with the peer-approved upgrades
+    # (item 1-b). OFF (default): byte-identical to the v3.2.5 formulas.
+    uplift_detail = None
+    W_prime = 0.0
+    fos_t_req = options.fos_geotech * 1.5
+    if uplift_on:
+        # Net pile weight W': gamma_c above the water table, gamma_c - 9.81
+        # below (peer-approved default gamma_c = 24 kN/m3, editable).
+        sub_len = max(0.0, toe_depth - max(gwt_depth, pile_top_depth))
+        dry_len = max(0.0, (toe_depth - pile_top_depth) - sub_len)
+        W_prime = Ab * (dry_len * gamma_c + sub_len * (gamma_c - 9.81))
+        Qu_tens = total_Qs_tens
+        if rock_tens:
+            cone = _breakout_cone(rock_tens, D_m, toe_depth, gwt_depth, tau_cone)
+            z_cone_top = min(s["z_start"] for s in rock_tens)
+            # Submerged overburden column above the frustum top base
+            # (pi*R_top^2) - get_sigma_eff integrates gamma / gamma - 9.81.
+            W_ov = math.pi * cone["R_top"] ** 2 * get_sigma_eff(z_cone_top)
+            Q_cone = cone["W_cone"] + W_ov + cone["tau_force"]
+            E_m = cone["E_m_MNm2"]
+            # Kulhawy & Carter (1992b) socket stiffness under tension:
+            # K_r = (E_c/E_m) * (D_s/L_s)^2 - dimensionless; >= 4 -> 1.0x,
+            # else 0.7x. Reference case: (28000/200)*(0.6/2.8)^2 = 6.43.
+            K_r = (options.E_concrete / E_m) * (D_m / cone["h_rock"]) ** 2 if E_m > 0 else 0.0
+            kappa = 1.0 if K_r >= 4.0 else 0.7
+            rock_gov = kappa * min(rock_skin_tens, Q_cone)
+            Qu_tens = total_Qs_tens - rock_skin_tens + rock_gov
+            uplift_detail = {
+                "xi_sand": xi_sand, "xi_clay": xi_clay,
+                "rock_skin_tens": rock_skin_tens,
+                "h_rock": cone["h_rock"], "theta_deg": cone["theta_deg"],
+                "R_top": cone["R_top"], "V_cone": cone["V_cone"],
+                "W_cone": cone["W_cone"], "W_ov": W_ov,
+                "tau_cone": tau_cone, "A_lat": cone["A_lat"],
+                "tau_force": cone["tau_force"], "Q_cone": Q_cone,
+                "E_m_MNm2": E_m, "K_r": K_r, "kappa": kappa,
+                "rock_governing": rock_gov,
+                "gamma_concrete": gamma_c, "dry_len": dry_len,
+                "sub_len": sub_len, "W_prime": W_prime,
+            }
+        Qall_tens = Qu_tens / fos_t_req + 0.9 * W_prime if fos_t_req > 0 else 0.0
+    else:
+        Qu_tens = total_Qs_tens
+        Qall_tens = Qu_tens / (options.fos_geotech * 1.5) if options.fos_geotech > 0 else 0.0
     fos_actual = Qu_comp / loads.working_vertical if loads.working_vertical > 0 else 0.0
     # v2.5: actual tension FoS against the applied uplift load
     fos_tension_actual = Qu_tens / loads.working_tension if getattr(loads, "working_tension", 0.0) > 0 else 0.0
@@ -286,6 +406,7 @@ def calculate_layered_bearing(layers: list[SoilLayer], pile: PileGeometry, loads
         "Qall": Qall_comp,
         "Qu_tens": Qu_tens,
         "Qall_tens": Qall_tens,
+        "uplift_detail": uplift_detail,
         "Settlement": total_settlement,
         "Settlement_s1": s1,
         "Settlement_s2": s2,

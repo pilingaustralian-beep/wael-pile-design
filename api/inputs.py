@@ -104,3 +104,11 @@ class DesignOptions:
     # internally in kg/cm2 like SoilLayer.quc (None = use the toe layer's UCS).
     # Excel methodology: shaft UCS 1500 kPa vs toe UCS 1590 kPa.
     quc_toe_override: Optional[float] = None
+    # v3.2.6 Phase 1-b UPLIFT upgrades (peer-approved; master switch OFF by
+    # default so the default run reproduces v3.2.5 exactly):
+    uplift_upgrades: bool = False   # master switch (xi + cone + Kr + 0.9*W' + T*e)
+    xi_sand: float = 0.75           # tension reduction factor, SAND layers (0.7-0.8)
+    xi_clay: float = 1.0            # tension reduction factor, CLAY layers (default 1.0)
+    tau_cone: float = 0.0           # optional adhesion on breakout cone surface (kPa);
+                                    # 0 = cracked rock per Tomlinson (1994) - default
+    gamma_concrete: float = 24.0    # kN/m3 for the net pile weight W' (submerged: -9.81)

@@ -290,6 +290,12 @@ def build_core_objects(payload: dict):
         nh=_f(s.get("nh"), 5.0),
         quc_toe_override=quc_toe_override,
         gulf_lateral=bool(s.get("gulf_lateral", False)),
+        # v3.2.6 Phase 1-b uplift upgrades (master switch default OFF = v3.2.5)
+        uplift_upgrades=bool(s.get("uplift_upgrades", False)),
+        xi_sand=max(0.0, min(1.0, _f(s.get("xi_sand"), 0.75))),
+        xi_clay=max(0.0, min(1.0, _f(s.get("xi_clay"), 1.0))),
+        tau_cone=max(0.0, _f(s.get("tau_cone"), 0.0)),
+        gamma_concrete=max(1.0, _f(s.get("gamma_concrete"), 24.0)),
         head_type=head_type,
     )
     return pile, loads, options, dia, fcu, fy
@@ -356,12 +362,21 @@ def _compute_all(payload: dict) -> dict:
     # v3.2.4: formal ULS combined check on the N-M envelope.
     #   Compression: (M_u, 1.5P) - M_u is already the factored design envelope.
     #   Tension: only when a REAL horizontal load H is entered with uplift
-    #   (the accidental 3%P / P-e allowances belong to the bearing case).
+    #   (the accidental 3%P / P-e allowances belong to the bearing case), or -
+    #   v3.2.6 Phase 1-b - when the pile is UPLIFT-ONLY (P = 0) with the
+    #   uplift upgrades active: the eccentricity of the tension load itself
+    #   (M_u,t = 1.5 * T * e) acts on the section.
     N_comp = options.fos_structural * loads.working_vertical
-    Mu_tens = options.fos_structural * head_moment_coef(options) * loads.horizontal * T_val \
-        if (loads.working_tension > 0 and loads.horizontal > 0) else 0.0
-    N_tens = -options.fos_structural * loads.working_tension \
-        if (loads.working_tension > 0 and loads.horizontal > 0) else None
+    uplift_only = loads.working_tension > 0 and loads.working_vertical == 0
+    horiz_tens = loads.working_tension > 0 and loads.horizontal > 0
+    if horiz_tens:
+        Mu_tens = options.fos_structural * head_moment_coef(options) * loads.horizontal * T_val
+        N_tens = -options.fos_structural * loads.working_tension
+    elif options.uplift_upgrades and uplift_only:
+        Mu_tens = options.fos_structural * loads.working_tension * options.out_of_position
+        N_tens = -options.fos_structural * loads.working_tension
+    else:
+        Mu_tens, N_tens = 0.0, None
     nm = nm_design_check([_py(x) for x in N_pts], [_py(x) for x in M_pts],
                          Mmax, N_comp, N_ult, Mu_tens_kNm=Mu_tens, N_tens_kN=N_tens)
 
@@ -444,6 +459,7 @@ def action_calculate(payload: dict):
             "Es_tip": geo["Es_tip"],
             "segments": _translate_segments(geo["Segments"]),
             "toe_note": c["toe_note"],
+            "uplift_detail": geo.get("uplift_detail"),
         },
         "structural": structural,
         "lateral": lateral,
