@@ -448,6 +448,7 @@ def action_calculate(payload: dict):
             "FoS_required": fos_req,
             "FoS_pass": geo["FoS"] >= fos_req,
             "FoS_tension": geo["FoS_tension"],
+            "FoS_tension_soil": geo.get("FoS_tension_soil"),
             "required_tension_fos": c["required_tension_fos"],
             "settlement_mm": geo["Settlement"],
             "settlement_s1": geo["Settlement_s1"],

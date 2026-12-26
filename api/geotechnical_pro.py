@@ -75,6 +75,7 @@ def _breakout_cone(rock_tens: list, D_m: float, toe_depth: float, gwt_depth: flo
     tan_t, cos_t = math.tan(th), math.cos(th)
     r0 = D_m / 2.0
     W_cone = 0.0
+    W_pile_vol = 0.0
     A_lat = 0.0
     h_top = 0.0
     es_sum = 0.0
@@ -100,15 +101,22 @@ def _breakout_cone(rock_tens: list, D_m: float, toe_depth: float, gwt_depth: flo
             # frustum slice: V = integral of pi*r^2 du = pi*(r2^3 - r1^3)/(3 tan)
             W_cone += g_eff * math.pi * (r2**3 - r1**3) / (3.0 * tan_t)
             A_lat += math.pi * (r1 + r2) * (u2 - u1) / cos_t
+            # peer-review fix 1: the pile's own concrete volume inside the
+            # frustum must NOT count as ground mass (it is already in W')
+            W_pile_vol += g_eff * math.pi * r0**2 * (u2 - u1)
     R_top = r0 + h_top * tan_t
     V_cone = math.pi * (R_top**3 - r0**3) / (3.0 * tan_t)
+    V_pile_inside = math.pi * r0**2 * h_top
     tau_force = tau_cone * A_lat
     h_rock = sum(s["z_end"] - s["z_start"] for s in rock_tens)
     E_m_MN = (es_sum / h_rock) / 1000.0 if h_rock > 0 else 0.0
     return {
         "h_rock": h_rock, "theta_deg": theta_deg, "R_top": R_top,
-        "V_cone": V_cone, "W_cone": W_cone, "A_lat": A_lat,
-        "tau_force": tau_force, "E_m_MNm2": E_m_MN,
+        "V_cone": V_cone, "V_pile_inside": V_pile_inside,
+        "V_cone_net": V_cone - V_pile_inside,
+        "W_cone": W_cone, "W_pile_vol": W_pile_vol,
+        "W_cone_net": W_cone - W_pile_vol,
+        "A_lat": A_lat, "tau_force": tau_force, "E_m_MNm2": E_m_MN,
     }
 
 
@@ -363,24 +371,32 @@ def calculate_layered_bearing(layers: list[SoilLayer], pile: PileGeometry, loads
         if rock_tens:
             cone = _breakout_cone(rock_tens, D_m, toe_depth, gwt_depth, tau_cone)
             z_cone_top = min(s["z_start"] for s in rock_tens)
-            # Submerged overburden column above the frustum top base
-            # (pi*R_top^2) - get_sigma_eff integrates gamma / gamma - 9.81.
-            W_ov = math.pi * cone["R_top"] ** 2 * get_sigma_eff(z_cone_top)
-            Q_cone = cone["W_cone"] + W_ov + cone["tau_force"]
+            # peer-review fix 1: overburden column over the frustum top ANNULUS
+            # pi*(R_top^2 - r0^2) - the pile cross-section is already in W';
+            # get_sigma_eff integrates gamma / gamma - 9.81 (submerged).
+            A_ov = math.pi * (cone["R_top"] ** 2 - (D_m / 2.0) ** 2)
+            W_ov = A_ov * get_sigma_eff(z_cone_top)
+            Q_cone = cone["W_cone_net"] + W_ov + cone["tau_force"]
             E_m = cone["E_m_MNm2"]
             # Kulhawy & Carter (1992b) socket stiffness under tension:
             # K_r = (E_c/E_m) * (D_s/L_s)^2 - dimensionless; >= 4 -> 1.0x,
             # else 0.7x. Reference case: (28000/200)*(0.6/2.8)^2 = 6.43.
             K_r = (options.E_concrete / E_m) * (D_m / cone["h_rock"]) ** 2 if E_m > 0 else 0.0
             kappa = 1.0 if K_r >= 4.0 else 0.7
-            rock_gov = kappa * min(rock_skin_tens, Q_cone)
+            # peer-review fix 2: kappa acts on the SIDE FRICTION resistance
+            # only; the breakout cone is a self-weight mechanism, not stiffened
+            # by the socket: Qu_t,rock = min(kappa*Q_s,t, Q_cone).
+            rock_gov = min(kappa * rock_skin_tens, Q_cone)
             Qu_tens = total_Qs_tens - rock_skin_tens + rock_gov
             uplift_detail = {
                 "xi_sand": xi_sand, "xi_clay": xi_clay,
                 "rock_skin_tens": rock_skin_tens,
                 "h_rock": cone["h_rock"], "theta_deg": cone["theta_deg"],
                 "R_top": cone["R_top"], "V_cone": cone["V_cone"],
-                "W_cone": cone["W_cone"], "W_ov": W_ov,
+                "V_pile_inside": cone["V_pile_inside"],
+                "V_cone_net": cone["V_cone_net"],
+                "W_cone": cone["W_cone_net"], "W_cone_gross": cone["W_cone"],
+                "W_pile_vol": cone["W_pile_vol"], "A_ov": A_ov, "W_ov": W_ov,
                 "tau_cone": tau_cone, "A_lat": cone["A_lat"],
                 "tau_force": cone["tau_force"], "Q_cone": Q_cone,
                 "E_m_MNm2": E_m, "K_r": K_r, "kappa": kappa,
@@ -393,8 +409,21 @@ def calculate_layered_bearing(layers: list[SoilLayer], pile: PileGeometry, loads
         Qu_tens = total_Qs_tens
         Qall_tens = Qu_tens / (options.fos_geotech * 1.5) if options.fos_geotech > 0 else 0.0
     fos_actual = Qu_comp / loads.working_vertical if loads.working_vertical > 0 else 0.0
-    # v2.5: actual tension FoS against the applied uplift load
-    fos_tension_actual = Qu_tens / loads.working_tension if getattr(loads, "working_tension", 0.0) > 0 else 0.0
+    # v2.5: actual tension FoS against the applied uplift load.
+    # peer-review fix 3: with the upgrades ON the GOVERNING FoS must be
+    # consistent with Q_all,t = Qu_t/FoS_req + 0.9*W', i.e. judged against
+    # T_net = T - 0.9*W'; the soil/rock-only ratio stays as information.
+    if getattr(loads, "working_tension", 0.0) > 0:
+        if uplift_on:
+            T_net = max(loads.working_tension - 0.9 * W_prime, 1e-6)
+            fos_tension_actual = Qu_tens / T_net
+            fos_tension_soil = Qu_tens / loads.working_tension
+        else:
+            fos_tension_actual = Qu_tens / loads.working_tension
+            fos_tension_soil = fos_tension_actual
+    else:
+        fos_tension_actual = 0.0
+        fos_tension_soil = 0.0
 
     l_eff = sum(float(seg["L (m)"]) for seg in segments_summary if "ignored" not in seg["Formula"].lower())
     as_eff = sum(float(seg["Area (m²)"]) for seg in segments_summary if "ignored" not in seg["Formula"].lower())
@@ -421,6 +450,7 @@ def calculate_layered_bearing(layers: list[SoilLayer], pile: PileGeometry, loads
         "Ab_m2": Ab,
         "FoS": fos_actual,
         "FoS_tension": fos_tension_actual,
+        "FoS_tension_soil": fos_tension_soil,
         "L_eff": l_eff,
         "As_eff": as_eff,
         "L_fric": L_fric_eff,

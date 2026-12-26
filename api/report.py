@@ -205,9 +205,17 @@ def build_report(c, payload, study=None):
                 f"vs applied P = {_f(P, 1)} kN"))
 
     # tension
-    b.append(eq(f"Tension (uplift) resistance: Q<sub>u,t</sub> = Q<sub>s</sub> = <b>{_f(g['Qu_tens'], 2)} kN</b>;  "
-                f"FoS<sub>t</sub> = Q<sub>u,t</sub> / T = {_f(g['Qu_tens'], 2)} / {_f(T, 1)} = <b>{g['FoS_tension']:.2f}</b> "
-                f"(required ≥ {_f(fos_t_req)})"))
+    if g.get("uplift_detail") is not None and T > 0:
+        # v3.2.6 peer-review fix 3: governing FoS consistent with Q_all,t
+        # (judged against T - 0.9*W'); the soil/rock-only ratio is information.
+        b.append(eq(f"Tension (uplift) resistance: Q<sub>u,t</sub> = <b>{_f(g['Qu_tens'], 2)} kN</b>;  "
+                    f"FoS<sub>t</sub> (soil/rock only) = {_f(g['Qu_tens'], 2)} / {_f(T, 1)} = {_f(g['FoS_tension_soil'], 2)};  "
+                    f"FoS<sub>t,net</sub> = Q<sub>u,t</sub> / (T − 0.9·W′) = {_f(g['Qu_tens'], 2)} / {_f(T - 0.9 * g['uplift_detail']['W_prime'], 1)} = "
+                    f"<b>{g['FoS_tension']:.2f}</b> (governs, required ≥ {_f(fos_t_req)})"))
+    else:
+        b.append(eq(f"Tension (uplift) resistance: Q<sub>u,t</sub> = Q<sub>s</sub> = <b>{_f(g['Qu_tens'], 2)} kN</b>;  "
+                    f"FoS<sub>t</sub> = Q<sub>u,t</sub> / T = {_f(g['Qu_tens'], 2)} / {_f(T, 1)} = <b>{g['FoS_tension']:.2f}</b> "
+                    f"(required ≥ {_f(fos_t_req)})"))
     b.append(verdict(g["FoS_tension"] >= fos_t_req if T > 0 else True,
                      (f"Tension FoS {g['FoS_tension']:.2f} ≥ {_f(fos_t_req)} - uplift resistance ADEQUATE."
                       if T > 0 and g["FoS_tension"] >= fos_t_req else
@@ -224,22 +232,30 @@ def build_report(c, payload, study=None):
             ["Socket (rock) height h<sub>rock</sub>", f"{_f(ud['h_rock'])} m"],
             ["Frustum top radius R<sub>top</sub> = D/2 + h·tanθ", f"{_f(ud['R_top'], 3)} m"],
             ["Frustum volume V = π·(R<sub>top</sub>³ − (D/2)³)/(3·tanθ)", f"{_f(ud['V_cone'], 3)} m³"],
-            ["Cone weight W<sub>cone</sub> = γ′<sub>r</sub>·V (γ′ = γ − 9.81 below GWT)", f"{_f(ud['W_cone'], 1)} kN"],
-            ["Overburden column π·R<sub>top</sub>²·σ′<sub>v,eff</sub> above the cone top", f"{_f(ud['W_ov'], 1)} kN"],
+            ["less pile concrete inside the socket π·(D/2)²·h = ", f"{_f(ud['V_pile_inside'], 3)} m³"],
+            ["<b>Net ground volume in the frustum</b>", f"<b>{_f(ud['V_cone_net'], 3)} m³</b>"],
+            ["Ground mass W<sub>cone</sub> = γ′<sub>r</sub>·V<sub>net</sub> (γ′ = γ − 9.81 below GWT)",
+             f"{_f(ud['W_cone'], 1)} kN"],
+            ["Overburden on the annulus π·(R<sub>top</sub>² − (D/2)²)·σ′<sub>v,eff</sub> above the cone top",
+             f"{_f(ud['W_ov'], 1)} kN"],
             [f"Cone surface adhesion τ·A<sub>lat</sub> (τ = {_f(ud['tau_cone'], 1)} kPa; 0 = cracked rock)",
              f"{_f(ud['tau_force'], 1)} kN"],
-            ["<b>Q<sub>cone</sub> = W<sub>cone</sub> + W<sub>ov</sub> + τ·A<sub>lat</sub></b>", f"<b>{_f(ud['Q_cone'], 1)} kN</b>"],
+            ["<b>Q<sub>cone</sub> = W<sub>cone,net</sub> + W<sub>ov</sub> + τ·A<sub>lat</sub></b>",
+             f"<b>{_f(ud['Q_cone'], 1)} kN</b>"],
             ["Socket tension skin Q<sub>s,t,rock</sub>", f"{_f(ud['rock_skin_tens'], 1)} kN"],
             ["E<sub>m</sub> (rock mass modulus, thickness-weighted)", f"{_f(ud['E_m_MNm2'], 1)} MN/m²"],
             ["K<sub>r</sub> = (E<sub>c</sub>/E<sub>m</sub>)·(D<sub>s</sub>/L<sub>s</sub>)² (Kulhawy &amp; Carter 1992b)",
-             f"{ud['K_r']:.2f} → resistance ×{_f(ud['kappa'], 2)}"],
-            ["<b>Governing rock uplift = κ<sub>r</sub>·min(Q<sub>s,t</sub>, Q<sub>cone</sub>)</b>",
+             f"{ud['K_r']:.2f} → side-friction resistance ×{_f(ud['kappa'], 2)}"],
+            ["<b>Governing rock uplift = min(κ<sub>r</sub>·Q<sub>s,t</sub>, Q<sub>cone</sub>)</b>",
              f"<b>{_f(ud['rock_governing'], 1)} kN</b>"],
         ]))
-        b.append(note("The breakout-cone mechanism applies to a <b>single isolated pile</b>: in closely-spaced groups "
+        b.append(note("Pile concrete is counted once only: the ground masses above exclude the pile volume "
+                      "(peer-review fix), which is carried by W′ in the allowable-uplift equation. "
+                      "The breakout-cone mechanism applies to a <b>single isolated pile</b>: in closely-spaced groups "
                       "the cones overlap and the uplift resistance must be re-assessed for the group. K<sub>r</sub> ≥ 4 "
-                      "mobilizes the full resistance; a flexible socket (K<sub>r</sub> &lt; 4) is reduced to 0.7× "
-                      "(Kulhawy &amp; Carter 1992b)."))
+                      "keeps the full side friction; a flexible socket (K<sub>r</sub> &lt; 4) reduces the FRICTION "
+                      "resistance to 0.7× (Kulhawy &amp; Carter 1992b) - the cone weight is a self-weight mechanism "
+                      "and is not stiffness-reduced."))
         b.append(eq(f"Net pile weight W′ = A<sub>b</sub>·({ud['gamma_concrete']:.0f} kN/m³ × {_f(ud['dry_len'])} m dry + "
                     f"({ud['gamma_concrete']:.0f} − 9.81) kN/m³ × {_f(ud['sub_len'])} m submerged) = "
                     f"<b>{_f(ud['W_prime'], 1)} kN</b>"))
