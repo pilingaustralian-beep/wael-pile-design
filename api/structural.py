@@ -565,7 +565,7 @@ def _crack_b_t(d_t, R):
 
 
 
-def slenderness_buckling_check(D_m, E_c_mpa, nh_MN_m3, es_toe_kpa, soil_toe,
+def slenderness_buckling_check(D_m, E_c_mpa, nh_MN_m3, es_gov_kpa, soil_gov,
                                L_exposed_m, L_scour_m, soft_clay_m, L_embed_m,
                                braced, fcu, fy, Ac_mm2, Asc_mm2, N_uls_kN,
                                N_bal_kN, enabled):
@@ -579,7 +579,10 @@ def slenderness_buckling_check(D_m, E_c_mpa, nh_MN_m3, es_toe_kpa, soil_toe,
     does NOT add to the free length (peer-specified l_e = K(L_exposed + L_s)).
 
     Davisson & Robinson (1965) equivalent fixity depth, computed in the
-    BEARING STRATUM (the layer at the pile toe - where fixity forms):
+    GOVERNING LAYER below the free region (ground surface / scour line) - the
+    soil that actually resists the lateral buckling movement of the
+    free-standing length (peer-corrected: the deep toe layer does NOT fix it -
+    soft clay over deep rock must not be treated as fixed near the surface):
       linear-kh soil (sand):        T = (E_p I_p / n_h)^(1/5);  L_s = 1.8 T
       constant-kh soil (clay/rock): Vesic (1961) k_h = 0.65 ((E_s D^4)/(E_p I_p))
                                     ^(1/12) (E_s/D) [kN/m3]; the beam equation
@@ -619,7 +622,7 @@ def slenderness_buckling_check(D_m, E_c_mpa, nh_MN_m3, es_toe_kpa, soil_toe,
         "active": active, "triggered_by": triggered_by,
         "L_exposed_m": L_exposed_m, "L_scour_m": L_scour_m, "soft_clay_m": soft_clay_m,
         "L_free_m": L_free, "EI_knm2": E_p_I_p, "K": (1.2 if braced else 2.0),
-        "braced": braced, "soil_toe": soil_toe, "es_toe_kpa": es_toe_kpa,
+        "braced": braced, "soil_gov": soil_gov, "es_gov_kpa": es_gov_kpa,
         "nh_MN_m3": nh_MN_m3, "T_m": None, "k_h_knm3": None, "k_1_knm2": None,
         "R_m": None, "L_s_m": None, "L_embed_m": L_embed_m, "validity": None,
         "l_e_m": None, "le_over_D": None, "limit_le_over_D": (15 if braced else 10),
@@ -632,10 +635,10 @@ def slenderness_buckling_check(D_m, E_c_mpa, nh_MN_m3, es_toe_kpa, soil_toe,
                        "and no very soft top clay (C_u < 15 kPa)")
         return out
 
-    # Davisson & Robinson equivalent fixity depth in the bearing stratum
-    if soil_toe == "sand" and nh_MN_m3 > 0:
+    # Davisson & Robinson equivalent fixity depth in the governing layer
+    if soil_gov == "sand" and nh_MN_m3 > 0:
         T = (E_p_I_p_MN / nh_MN_m3) ** 0.2                      # m (E [MN/m2], nh [MN/m3])
-        L_s = min(1.8 * T, L_embed_m)
+        L_s = (1.8 * T) if L_embed_m >= 4.0 * T else L_embed_m
         out["T_m"] = T
         out["validity"] = ("embedded %.2f m >= 4T = %.2f m - long-pile formula applies"
                            % (L_embed_m, 4.0 * T)) if L_embed_m >= 4.0 * T else \
@@ -643,12 +646,12 @@ def slenderness_buckling_check(D_m, E_c_mpa, nh_MN_m3, es_toe_kpa, soil_toe,
                            "embedded length conservatively taken as L_s" % (L_embed_m, 4.0 * T))
     else:
         T = None
-        if es_toe_kpa > 0:
-            k_h = 0.65 * ((es_toe_kpa * D_m ** 4) / E_p_I_p) ** (1.0 / 12.0) \
-                * (es_toe_kpa / D_m)                            # kN/m3
+        if es_gov_kpa > 0:
+            k_h = 0.65 * ((es_gov_kpa * D_m ** 4) / E_p_I_p) ** (1.0 / 12.0) \
+                * (es_gov_kpa / D_m)                            # kN/m3
             k_1 = k_h * D_m                                     # kN/m2 (per unit length)
             R = (E_p_I_p / k_1) ** 0.25                         # m
-            L_s = min(1.4 * R, L_embed_m)
+            L_s = (1.4 * R) if L_embed_m >= 4.0 * R else L_embed_m
             out["k_h_knm3"] = k_h
             out["k_1_knm2"] = k_1
             out["R_m"] = R

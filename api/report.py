@@ -447,8 +447,8 @@ def build_report(c, payload, study=None):
                         f"L<sub>free</sub> = exposed + scour = {_f(sl['L_free_m'], 2)} m;  "
                         f"L<sub>embed</sub> = {_f(sl['L_embed_m'], 2)} m;  "
                         f"E<sub>p</sub>I<sub>p</sub> (gross) = {_f(sl['EI_knm2'] / 1000.0, 1)} MN·m²;  "
-                        f"bearing stratum at the toe: {_esc(sl['soil_toe'])} (E<sub>s</sub> = {_f(sl['es_toe_kpa'], 0)} kPa)"))
-            if sl["soil_toe"] == "sand":
+                        f"governing layer below the ground/scour line: {_esc(sl['soil_gov'])} (E<sub>s</sub> = {_f(sl['es_gov_kpa'], 0)} kPa)"))
+            if sl["soil_gov"] == "sand":
                 b.append(eq(f"Davisson &amp; Robinson (1965), linear n<sub>h</sub> = {_f(sl['nh_MN_m3'], 2)} MN/m³:  "
                             f"T = (E<sub>p</sub>I<sub>p</sub>/n<sub>h</sub>)^(1/5) = {_f(sl['T_m'], 3)} m → "
                             f"L<sub>s</sub> = 1.8·T = {_f(sl['L_s_m'], 3)} m  ({_esc(sl['validity'])})"))

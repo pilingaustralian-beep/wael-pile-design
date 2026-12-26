@@ -394,18 +394,26 @@ def _compute_all(payload: dict) -> dict:
         for rl in payload.get("layers", []):
             if str(rl.get("type", "")).lower() == "clay" and _f(rl.get("strength"), 0.0) < 15.0:
                 soft_m += max(0.0, _f(rl.get("bottom"), 0.0) - _f(rl.get("top"), 0.0))
-        # bearing stratum = layer containing the pile toe (fixity forms there)
-        pile_top = abs(pile.cut_off_level - pile.ground_level)
-        toe_depth = pile_top + pile.pile_length
-        toe_layer = None
+        # peer-corrected (1-d): the Davisson modulus comes from the FIRST
+        # GOVERNING LAYER BELOW the free region (ground surface / scour line)
+        # - the soil that actually resists the lateral buckling movement of
+        # the free-standing length. The deep toe layer does NOT fix it (soft
+        # clay over deep rock must not be treated as fixed near the surface).
+        L_free_tmp = L_exp + L_sc
+        gov_layer = None
         for rl in payload.get("layers", []):
-            if _f(rl.get("top"), 0.0) <= toe_depth <= _f(rl.get("bottom"), 0.0):
-                toe_layer = rl
+            if _f(rl.get("top"), 0.0) <= L_free_tmp < _f(rl.get("bottom"), 0.0):
+                gov_layer = rl
                 break
-        if toe_layer is None and payload.get("layers"):
-            toe_layer = payload["layers"][-1]
-        soil_toe = str(toe_layer.get("type", "clay")).lower() if toe_layer else "clay"
-        es_toe = _f(toe_layer.get("es"), 0.0) if toe_layer else 0.0
+        if gov_layer is None and payload.get("layers"):
+            for rl in payload.get("layers", []):
+                if L_free_tmp < _f(rl.get("bottom"), 0.0):
+                    gov_layer = rl
+                    break
+        if gov_layer is None and payload.get("layers"):
+            gov_layer = payload["layers"][-1]
+        soil_gov = str(gov_layer.get("type", "clay")).lower() if gov_layer else "clay"
+        es_gov = _f(gov_layer.get("es"), 0.0) if gov_layer else 0.0
         # balance point of the N-M envelope (N at max M) for K_red; the
         # 0.25*fcu*Ac fallback is the peer-approved alternative
         try:
@@ -415,7 +423,7 @@ def _compute_all(payload: dict) -> dict:
         if N_bal <= 0:
             N_bal = 0.25 * fcu * Ac / 1000.0
         slender = slenderness_buckling_check(
-            dia / 1000.0, options.E_concrete, options.nh, es_toe, soil_toe,
+            dia / 1000.0, options.E_concrete, options.nh, es_gov, soil_gov,
             L_exp, L_sc, soft_m, max(dia / 1000.0, pile.pile_length - L_exp - L_sc),
             braced=(options.head_type == PileHeadType.FIXED),
             fcu=fcu, fy=fy, Ac_mm2=Ac, Asc_mm2=Asc, N_uls_kN=N_comp, N_bal_kN=N_bal,
