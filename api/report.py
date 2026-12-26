@@ -393,6 +393,39 @@ def build_report(c, payload, study=None):
                   "when the pile is uplift-only (P = 0): the tension eccentricity M = 1.5·T·e then acts on the section."))
     b.append(verdict(nm["ok"], "Combined ULS (M, N) verified inside the section envelope."
                      if nm["ok"] else "ULS combination (M, 1.5·P) EXCEEDS the section envelope - increase section or reinforcement."))
+
+    # v3.2.6 Phase 1-c: crack width - BS 8110-2:1985 cl. 3.8.3 (SLS)
+    cr = st["crack"]
+    b.append(p("<b>4.6 Crack width - BS 8110-2:1985 cl. 3.8.3, Eq. 12 &amp; 13</b> (serviceability, SLS loads only):"))
+    if cr["tension_dominant"]:
+        b.append(note("<b>Not assessed - BS 8110-2:1985 cl. 3.8.3 warning:</b> " + _esc(cr["warning"])))
+    else:
+        b.append(eq(f"SLS actions: M<sub>service</sub> = M<sub>u</sub>/1.5 = {_f(cr['M_service_knm'], 1)} kN·m "
+                    f"(the factored M<sub>u</sub> is NEVER entered in the crack equations);  "
+                    f"P<sub>service</sub> = {_f(cr['N_service_kn'], 0)} kN;  "
+                    f"α<sub>e</sub> = E<sub>s</sub>/E<sub>c,eff</sub> = 200000/{_f(cr['Ec_eff_mpa'], 0)} = <b>{cr['alpha_e']:.2f}</b> "
+                    f"(long-term creep: E<sub>c,eff</sub> = 0.5 × E<sub>c,short</sub> = 0.5 × (0.2f<sub>cu</sub>+20) GPa; "
+                    f"BS 8110-2 long-term guidance ≈ 15)"))
+        b.append(eq(f"Cracked elastic NA (circular-segment equilibrium, compression steel ignored): x = <b>{cr['x_mm']:.1f} mm</b>;  "
+                    f"σ<sub>c</sub> = {_f(cr['sigma_c_mpa'], 2)} N/mm²;  "
+                    f"f<sub>s</sub> = α<sub>e</sub>·σ<sub>c</sub>·(d<sub>t</sub>−x)/x = <b>{cr['fs_mpa']:.1f} N/mm²</b> "
+                    + (f"≤ 0.8·f<sub>y</sub> = {_f(0.8*fy, 0)} N/mm² ✓"
+                       if cr["fs_ok"] else f"&gt; 0.8·f<sub>y</sub> = {_f(0.8*fy, 0)} N/mm² - section not elastic, VERIFY")))
+        b.append(eq(f"s<sub>cc</sub> = 2·r<sub>ring</sub>·sin(π/n) = {_f(cr['s_cc_mm'], 1)} mm "
+                    f"(chord between adjacent bars; r<sub>ring</sub> = D/2 − cover − link − Ø/2 = {_f(cr['r_ring_mm'], 0)} mm);  "
+                    f"a<sub>cr</sub> = √((s<sub>cc</sub>/2)² + (c+Ø/2)²) − Ø/2 = <b>{cr['a_cr_mm']:.1f} mm</b>;  "
+                    f"A<sub>s,t</sub> = tension bars below NA only (n = {cr['n_t_bars']}) = {_f(cr['A_st_mm2'], 0)} mm²;  "
+                    f"b<sub>t</sub> = chord at steel CG = {_f(cr['b_t_mm'], 1)} mm"))
+        b.append(eq(f"ε<sub>m</sub> = ε<sub>1</sub> − ε<sub>2</sub> = {cr['eps1']:.2e} − {cr['eps2']:.2e} = <b>{cr['eps_m']:.2e}</b>  "
+                    f"(ε<sub>1</sub> = σ<sub>c</sub>·(a′−x)/(E<sub>c,eff</sub>·x) at a′ = h = D = {_f(dia, 0)} mm (extreme tension face);  "
+                    f"ε<sub>2</sub> = b<sub>t</sub>(h−x)(a′−x)/(3E<sub>s</sub>A<sub>s,t</sub>(h−x));  ε<sub>m</sub> ≤ 0 → w = 0)"))
+        b.append(eq(f"<b>w = 3·a<sub>cr</sub>·ε<sub>m</sub> / (1 + 2·(a<sub>cr</sub> − c<sub>min</sub>)/(h−x)) = "
+                    f"{cr['w_mm']:.3f} mm</b> vs adopted limit {_f(cr['limit_mm'], 2)} mm"
+                    + (" (uncracked)" if cr.get("note", "").startswith("uncracked") else "")))
+        b.append(verdict(bool(cr["ok"]), "Calculated surface crack width within the adopted limit."
+                         if cr["ok"] else
+                         "Calculated crack width EXCEEDS the adopted limit - increase reinforcement / section, "
+                         "or review the limit for the exposure condition."))
     sec("Structural Design", b)
 
     # ============================================= 5. settlement ==========
@@ -435,11 +468,15 @@ def build_report(c, payload, study=None):
              + (_f(st['nm_check']['M_cap_comp_knm'], 0) if st['nm_check']['M_cap_comp_knm'] is not None else "—") + " kN·m", st["nm_check"]["ok"]),
         vrow("Uplift steel", f"≥ {_f(st['as_uplift_req_mm2'], 0)} mm²" if T > 0 else "—",
              f"{_f(Asc, 0)} mm²", st["uplift_ok"] if T > 0 else True),
+        vrow("Crack width (BS 8110-2)", f"≤ {_f(st['crack']['limit_mm'], 2)} mm",
+             (f"{st['crack']['w_mm']:.3f} mm" if st['crack'].get('w_mm') is not None else "not assessed (direct tension)"),
+             st["crack"]["ok"] if st["crack"].get("ok") is not None else True),
         vrow("Link spacing", f"≤ {_f(sp_lim, 0)} mm", f"{_f(stirrup_sp, 0)} mm", st["stirrup"]["ok"]),
     ]
     all_ok = g["FoS"] >= fos_req and (T <= 0 or g["FoS_tension"] >= fos_t_req) and st["concrete_stress_ok"] \
         and st["utilization_vs_safe"] <= 1.0 and st["rho_ok"] and st["stirrup"]["ok"] \
-        and st["shear"]["ok"] and st["nm_check"]["ok"] and (T <= 0 or st["uplift_ok"])
+        and st["shear"]["ok"] and st["nm_check"]["ok"] and (T <= 0 or st["uplift_ok"]) \
+        and st["crack"].get("ok") is not False
     overall = ("ADEQUATE" if all_ok else "NOT ADEQUATE - see failed checks")
     concl = (f"The proposed bored pile Ø{_f(dia, 0)} mm × {_f(pile.pile_length)} m "
              f"({bar_num}×Ø{_f(bar_dia, 0)}, links Ø{_f(stirrup_dia, 0)}@{_f(stirrup_sp, 0)}) under "
@@ -477,7 +514,8 @@ def build_report(c, payload, study=None):
     sec("Notes, References & Certification", [
         p("<b>References:</b> BS 8004:1986 (Code of practice for foundations — piling tolerances 1 in 75 from vertical "
           "/ 75 mm positional; FoS 2.0–3.0 with load-test justification); BS 8110-1:1997 (Structural use of concrete) "
-          "Eq. 38, cl. 3.12.5.3, Table 3.8 (concrete shear), Table 3.27, Chart 14 (circular column charts); Tomlinson, "
+          "Eq. 38, cl. 3.12.5.3, Table 3.8 (concrete shear), Table 3.27, Chart 14 (circular column charts); "
+          "BS 8110-2:1985 cl. 3.8.3 Eq. 12 &amp; 13 (crack width, service loads); Tomlinson, "
           "\"Pile Design and Construction Practice\", 3rd ed. 1987 (Reese &amp; Matlock coefficients, fixed-head "
           "F<sub>s</sub> = A<sub>v</sub> − 0.93·B<sub>v</sub>); Rosenberg &amp; Journeaux (1976) / "
           "Williams &amp; Pells (1980) rock-socket design methods; Vesic (1977) / Poulos &amp; Davis (1980) "

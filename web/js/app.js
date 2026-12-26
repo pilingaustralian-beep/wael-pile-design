@@ -105,6 +105,7 @@ function collectPayload() {
                 xi_sand: num("set-xi-sand"),
                 xi_clay: num("set-xi-clay"),
                 tau_cone: num("set-tau-cone"),
+                crack_limit_mm: num("set-crack-limit"),
                 quc_unit: $("set-quc-unit").value, quc_toe: num("set-quc-toe"),
                 rock_method: $("set-rock-method").value },
     layers: layers.map(l => ({ ...l })),
@@ -134,6 +135,7 @@ function applyPayload(p) {
   $("set-xi-sand").value = s.xi_sand ?? 0.75;
   $("set-xi-clay").value = s.xi_clay ?? 1.0;
   $("set-tau-cone").value = s.tau_cone ?? 0;
+  $("set-crack-limit").value = String(s.crack_limit_mm ?? 0.30);
   $("set-quc-unit").value = s.quc_unit ?? "MPa"; $("set-quc-toe").value = s.quc_toe ?? 0;
   $("set-rock-method").value = s.rock_method ?? "min_all";
   layers = (p.layers || []).map(l => ({ ...l }));
@@ -149,6 +151,7 @@ const SAMPLE = {
   settings: { fcu: 40, fy: 460, fos_geotech: 2.5, nh: 5, rho_min: 0.4, socket_mode: true, gulf_lateral: false,
               head_type: "fixed",
               uplift_upgrades: false, gamma_concrete: 24, xi_sand: 0.75, xi_clay: 1.0, tau_cone: 0,
+              crack_limit_mm: 0.30,
               quc_unit: "MPa", quc_toe: 1.59, rock_method: "min_all" },
   layers: [
     { name: "Sandy Fill", type: "sand", top: 0, bottom: 2, gamma: 17, strength: 28, coef: 50, es: 15000, alpha_rock: null, rqd: null },
@@ -171,6 +174,7 @@ function exportProject() {
                 gulf_lateral: p.settings.gulf_lateral, head_type: p.settings.head_type,
                 uplift_upgrades: p.settings.uplift_upgrades, gamma_concrete: p.settings.gamma_concrete,
                 xi_sand: p.settings.xi_sand, xi_clay: p.settings.xi_clay, tau_cone: p.settings.tau_cone,
+                crack_limit_mm: p.settings.crack_limit_mm,
                 nh: p.settings.nh, rho_min: p.settings.rho_min, quc_unit: p.settings.quc_unit,
                 rock_method_ui: METHOD_TO_FILE[p.settings.rock_method] || "Comparative - minimum of all (Excel)",
                 quc_toe: p.settings.quc_toe, force_unit: "طن (t)" },
@@ -204,6 +208,7 @@ function importProject(file) {
                     gulf_lateral: d.settings?.gulf_lateral, head_type: d.settings?.head_type,
                     uplift_upgrades: d.settings?.uplift_upgrades, gamma_concrete: d.settings?.gamma_concrete,
                     xi_sand: d.settings?.xi_sand, xi_clay: d.settings?.xi_clay, tau_cone: d.settings?.tau_cone,
+                    crack_limit_mm: d.settings?.crack_limit_mm,
                     quc_unit: d.settings?.quc_unit, quc_toe: d.settings?.quc_toe,
                     rock_method: METHOD_FROM_FILE[d.settings?.rock_method_ui] || "min_all" },
         layers: (d.layers || []).map(l => ({ name: l.Name, type: TYPE_FROM_FILE[l.Type] || "sand",

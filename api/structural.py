@@ -321,3 +321,232 @@ def generate_interaction_diagram(D_mm, fcu, fy, n_bars, bar_dia_mm, cover_mm):
         M_list.append(abs(Mc + Ms_total) / 1e6)  # kNm
 
     return N_list, M_list
+
+
+def _crack_segment_props(x, R, n_simpson=120):
+    """Stress-weighted properties of the circular-segment compression zone
+    (depth x from the top face, radius R) for a LINEAR (elastic) stress block:
+      c1 = integral (1 - z/x) dA          [mm2]  -> C = sigma_c * c1
+      c2 = integral (1 - z/x)(x - z) dA   [mm3]  -> M about NA = sigma_c * c2
+    Simpson integration over the slice width w(z) = 2*sqrt(R^2-(z-R)^2).
+    """
+    if x <= 1e-9:
+        return 0.0, 0.0
+    x = min(x, 2.0 * R)
+    h_step = x / n_simpson
+    c1 = 0.0
+    c2 = 0.0
+    for i in range(n_simpson + 1):
+        z = i * h_step
+        w_z = 2.0 * math.sqrt(max(R * R - (z - R) ** 2, 0.0))
+        f1 = w_z * (1.0 - z / x)
+        f2 = f1 * (x - z)
+        weight = 1.0 if i in (0, n_simpson) else (4.0 if i % 2 == 1 else 2.0)
+        c1 += weight * f1
+        c2 += weight * f2
+    c1 *= h_step / 3.0
+    c2 *= h_step / 3.0
+    return c1, c2
+
+
+def crack_width_check(dia_mm, cover_mm, stirrup_dia_mm, bar_dia, num_bars,
+                      fcu, fy, M_service_kNm, N_service_kN,
+                      tension_load_kN=0.0, crack_limit_mm=0.30):
+    """BS 8110-2:1985 cl. 3.8.3 crack width (Eq. 12 & 13) - SERVICE inputs.
+
+    M_service_kNm  : SERVICE moment (M_u / 1.5). The factored moment must
+                     never enter a crack-width calculation.
+    N_service_kN   : service axial, compression positive.
+    tension_load_kN: service uplift. A standalone tension pile (N <= 0 with
+                     uplift present) is outside the scope of the FLEXURAL
+                     crack equations -> the literal BS cl. 3.8.3 warning is
+                     returned instead of a number.
+
+    Method (peer-specified parameters):
+      alpha_e = E_s / E_c,eff, E_c,eff = 0.5 x (0.2 fcu + 20) GPa - long-term
+      (creep) value, alpha_e ~ 14.3 for fcu 40 (BS guidance ~ 15).
+      Cracked elastic NA x from circular-segment equilibrium (compression
+      steel ignored):  sigma_c*[c1 - alpha_e(d_t - x)A_st/x] = N
+      and the moment balance about the section centroid gives sigma_c.
+      a_cr = sqrt((s_cc/2)^2 + (c + O/2)^2) - O/2,  s_cc = chord spacing
+      2*r_ring*sin(pi/n);  A_s in Eq 13 = TENSION bars only (below NA);
+      b_t = chord width at the tension steel CG;  a' = h = D.
+      fs = alpha_e*sigma_c*(d_t - x)/x, checked <= 0.8 fy.
+      eps1 = sigma_c (a' - x)/(E_c,eff x);  eps2 = b_t(h-x)(a'-x)/(3 Es As (h-x));
+      eps_m = eps1 - eps2 (<= 0 -> uncracked, w = 0);
+      w = 3 a_cr eps_m / (1 + 2 (a_cr - c_min)/(h - x)).
+    """
+    E_s = 200000.0
+    E_c_short = (0.2 * fcu + 20.0) * 1000.0       # N/mm2 (BS 8110 short-term)
+    E_c_eff = 0.5 * E_c_short                     # long-term (creep)
+    alpha_e = E_s / E_c_eff
+    base = {
+        "M_service_knm": M_service_kNm, "N_service_kn": N_service_kN,
+        "Ec_short_mpa": E_c_short, "Ec_eff_mpa": E_c_eff, "alpha_e": alpha_e,
+        "limit_mm": crack_limit_mm,
+    }
+    R = dia_mm / 2.0
+    h = dia_mm
+
+    # direct-tension dominance (standalone uplift or negative axial):
+    if N_service_kN < -1e-9 or (N_service_kN <= 1e-9 and tension_load_kN > 1e-9):
+        out = dict(base)
+        out.update({
+            "applicable": False, "tension_dominant": True,
+            "warning": ("BS 8110-2:1985 cl. 3.8.3: the crack-width equations (12)/(13) "
+                        "were derived for FLEXURAL cracking (a compression zone exists). "
+                        "This member is dominated by direct tension (standalone uplift) - "
+                        "the equations are NOT reliable and the check is not assessed here; "
+                        "cracking must be assessed by first principles or testing per the clause."),
+            "x_mm": None, "sigma_c_mpa": None, "fs_mpa": None, "fs_ok": None,
+            "A_st_mm2": None, "n_t_bars": 0, "d_t_mm": None, "b_t_mm": None,
+            "r_ring_mm": None, "s_cc_mm": None, "a_cr_mm": None,
+            "eps1": None, "eps2": None, "eps_m": None,
+            "w_mm": None, "ok": None, "note": "direct tension - not assessed",
+        })
+        return out
+
+    A_bar = math.pi * bar_dia ** 2 / 4.0
+    r_ring = R - cover_mm - stirrup_dia_mm - bar_dia / 2.0
+    s_cc = 2.0 * r_ring * math.sin(math.pi / num_bars)
+    a_cr = math.sqrt((s_cc / 2.0) ** 2 + (cover_mm + bar_dia / 2.0) ** 2) - bar_dia / 2.0
+    # bar depths from the top face, symmetric about the vertical axis
+    depths = [R + r_ring * math.cos(math.pi / num_bars + 2.0 * math.pi * k / num_bars)
+              for k in range(num_bars)]
+    out = dict(base)
+    out.update({
+        "applicable": True, "tension_dominant": False, "warning": None,
+        "r_ring_mm": r_ring, "s_cc_mm": s_cc, "a_cr_mm": a_cr,
+    })
+
+    def steel_below(x):
+        zb = [z for z in depths if z > x]
+        if not zb:
+            return 0.0, 0.0
+        a_st = len(zb) * A_bar
+        d_t = sum(zb) / len(zb)
+        return a_st, d_t
+
+    M_Nmm = max(M_service_kNm, 0.0) * 1e6
+    N_N = N_service_kN * 1000.0
+
+    def residual(x):
+        """moment equilibrium residual at trial NA depth x (N>0 branch)."""
+        c1, c2 = _crack_segment_props(x, R)
+        a_st, d_t = steel_below(x)
+        if c1 <= 1e-9:
+            return None, None, None, None
+        bracket = c1 - alpha_e * (d_t - x) * a_st / x
+        if bracket <= 1e-9:
+            return None, None, None, None
+        sigma_c = N_N / bracket
+        if sigma_c <= 0:
+            return None, None, None, None
+        m_int = sigma_c * (c1 * (h / 2.0 - x) + c2
+                           + alpha_e * (d_t - x) * a_st * (d_t - h / 2.0) / x)
+        return m_int - M_Nmm, sigma_c, a_st, d_t
+
+    def residual_pure_bend(x):
+        """N ~ 0: NA from the axial equation bracket(x) = 0."""
+        c1, c2 = _crack_segment_props(x, R)
+        a_st, d_t = steel_below(x)
+        if c1 <= 1e-9:
+            return None, None, None, None
+        bracket = c1 - alpha_e * (d_t - x) * a_st / x
+        return bracket, None, a_st, d_t
+
+    x = None
+    sigma_c = None
+    a_st = 0.0
+    d_t = 0.0
+    lo, hi = 1.0, h - 1.0
+    n_scan = 240
+    if abs(N_N) > 1e-9:
+        prev = None
+        for i in range(n_scan + 1):
+            xt = lo + (hi - lo) * i / n_scan
+            res = residual(xt)[0]
+            if res is None:
+                prev = None
+                continue
+            if prev is not None and res * prev < 0:
+                a_lo, a_hi = xt - (hi - lo) / n_scan, xt
+                for _ in range(60):
+                    xm = 0.5 * (a_lo + a_hi)
+                    rm = residual(xm)[0]
+                    if residual(a_lo)[0] * rm <= 0:
+                        a_hi = xm
+                    else:
+                        a_lo = xm
+                x = 0.5 * (a_lo + a_hi)
+                _, sigma_c, a_st, d_t = residual(x)
+                break
+            prev = res
+        if x is None:
+            # no cracked equilibrium found -> treat as uncracked
+            out.update({"x_mm": None, "sigma_c_mpa": None, "fs_mpa": None,
+                        "fs_ok": None, "A_st_mm2": None, "n_t_bars": 0,
+                        "d_t_mm": None, "b_t_mm": None, "eps1": None,
+                        "eps2": None, "eps_m": None, "w_mm": 0.0,
+                        "ok": True, "note": "uncracked (no cracked-section equilibrium)"})
+            return out
+    else:
+        # pure bending: find bracket(x) = 0 (negative at small x, positive at large x)
+        prev = None
+        prev_x = None
+        for i in range(n_scan + 1):
+            xt = lo + (hi - lo) * i / n_scan
+            br = residual_pure_bend(xt)[0]
+            if br is None:
+                prev = None
+                continue
+            if prev is not None and prev * br < 0:
+                a_lo, a_hi = prev_x, xt
+                for _ in range(60):
+                    xm = 0.5 * (a_lo + a_hi)
+                    bm = residual_pure_bend(xm)[0]
+                    if residual_pure_bend(a_lo)[0] * bm <= 0:
+                        a_hi = xm
+                    else:
+                        a_lo = xm
+                x = 0.5 * (a_lo + a_hi)
+                c1, c2 = _crack_segment_props(x, R)
+                a_st, d_t = steel_below(x)
+                m_int = c1 * (h / 2.0 - x) + c2 \
+                    + alpha_e * (d_t - x) * a_st * (d_t - h / 2.0) / x
+                sigma_c = M_Nmm / m_int if m_int > 1e-9 else None
+                break
+            prev, prev_x = br, xt
+        if x is None or sigma_c is None or sigma_c <= 0:
+            out.update({"x_mm": None, "sigma_c_mpa": None, "fs_mpa": None,
+                        "fs_ok": None, "A_st_mm2": None, "n_t_bars": 0,
+                        "d_t_mm": None, "b_t_mm": None, "eps1": None,
+                        "eps2": None, "eps_m": None, "w_mm": 0.0,
+                        "ok": True, "note": "uncracked (no tension zone)"})
+            return out
+
+    fs = alpha_e * sigma_c * (d_t - x) / x
+    eps1 = sigma_c * (h - x) / (E_c_eff * x)          # a' = h = D
+    eps2 = (h - x) * (h - x) / (3.0 * E_s * a_st * (h - x)) * _crack_b_t(d_t, R) \
+        if a_st > 0 else 0.0                          # b_t(h-x)(a'-x)/(3 Es As (h-x))
+    eps_m = eps1 - eps2
+    b_t = _crack_b_t(d_t, R)
+    w = 3.0 * a_cr * eps_m / (1.0 + 2.0 * (a_cr - cover_mm) / (h - x)) \
+        if eps_m > 0 else 0.0
+    w = max(w, 0.0)
+    out.update({
+        "x_mm": x, "sigma_c_mpa": sigma_c, "fs_mpa": fs,
+        "fs_ok": bool(fs <= 0.8 * fy),
+        "A_st_mm2": a_st, "n_t_bars": int(round(a_st / A_bar)) if A_bar > 0 else 0,
+        "d_t_mm": d_t, "b_t_mm": b_t,
+        "eps1": eps1, "eps2": eps2, "eps_m": eps_m,
+        "w_mm": w, "ok": bool(w <= crack_limit_mm),
+        "note": "uncracked (eps_m <= 0)" if eps_m <= 0 else "cracked - w computed",
+    })
+    return out
+
+
+def _crack_b_t(d_t, R):
+    """Chord width of the circular section at depth d_t (tension steel CG)."""
+    half = math.sqrt(max(R * R - (d_t - R) ** 2, 0.0))
+    return 2.0 * half

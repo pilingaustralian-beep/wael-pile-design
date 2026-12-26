@@ -118,6 +118,13 @@
         <label>ξ sand (0.7–0.8)<input id="set-xi-sand" type="number" step="0.05" min="0.5" max="1" value="0.75"></label>
         <label>ξ clay (default 1.0)<input id="set-xi-clay" type="number" step="0.05" min="0.5" max="1" value="1.0"></label>
         <label>τ cone (kPa, 0 = cracked rock)<input id="set-tau-cone" type="number" step="5" min="0" value="0"></label>
+        <label>Crack width limit (report §4.6)
+          <select id="set-crack-limit">
+            <option value="0.30" selected>0.30 mm — BS 8110 general</option>
+            <option value="0.20">0.20 mm — BS 8007 (water-retaining)</option>
+            <option value="0.10">0.10 mm — severe exposure</option>
+          </select>
+        </label>
       </div>
       <p class="hint">Gulf practice option: some municipal specifications require the P/75 out-of-plumb lateral component
       on top of the assumed 3%·P. It raises the design moment (e.g. reference case 356 → 425 kN·m) and may require a
@@ -131,6 +138,11 @@
       Kulhawy &amp; Carter (1992b) K<sub>r</sub> = (E<sub>c</sub>/E<sub>m</sub>)·(D<sub>s</sub>/L<sub>s</sub>)²
       (≥ 4 → ×1.0, else ×0.7), allowable uplift Q<sub>all,t</sub> = Q<sub>u,t</sub>/FoS + 0.9·W′, and the eccentricity
       T·e for uplift-only piles. The cone applies to a single pile — re-assess overlapping cones in groups.</p>
+      <p class="hint">Crack width (Phase 1-c, BS 8110-2:1985 cl. 3.8.3) runs on SERVICE loads only
+      (M<sub>u</sub>/1.5): cracked elastic NA of the circular section, a<sub>cr</sub> between adjacent bars,
+      A<sub>s</sub> = tension bars below the NA, b<sub>t</sub> chord at their CG, a′ = h = D, f<sub>s</sub> ≤ 0.8·f<sub>y</sub>.
+      α<sub>e</sub> = E<sub>s</sub>/(0.5·E<sub>c</sub>) ≈ 14.3 (long-term creep). Standalone uplift piles are
+      direct-tension dominant — the clause warning is printed instead of a number.</p>
       <p class="hint">ρ<sub>min</sub> = the BS 8110-1:1997 cl. 3.12.5.3 <b>code minimum</b> (0.4% of gross area for
       columns). The engine also computes the steel <b>required for the design moment</b> (which includes the accidental
       out-of-position allowances — see the report §4.2) and uses the larger of the two; for the sample pile this gives

@@ -44,6 +44,7 @@ from structural import (
     generate_interaction_diagram,
     shear_check,
     nm_design_check,
+    crack_width_check,
 )
 from reese_matlock import moment_and_distribution, head_moment_coef
 
@@ -380,6 +381,18 @@ def _compute_all(payload: dict) -> dict:
     nm = nm_design_check([_py(x) for x in N_pts], [_py(x) for x in M_pts],
                          Mmax, N_comp, N_ult, Mu_tens_kNm=Mu_tens, N_tens_kN=N_tens)
 
+    # v3.2.6 Phase 1-c: BS 8110-2:1985 cl. 3.8.3 crack width - SERVICE loads
+    # only (M_service = M_u/1.5; the factored moment never enters Eq 12/13).
+    # A standalone uplift pile (P = 0 with T > 0) is direct-tension dominant:
+    # the function returns the literal BS warning instead of a number.
+    crack = crack_width_check(
+        dia, pile.cover, stirrup_dia, bar_dia, bar_num, fcu, fy,
+        M_service_kNm=Mmax / options.fos_structural,
+        N_service_kN=loads.working_vertical,
+        tension_load_kN=loads.working_tension,
+        crack_limit_mm=_f(payload.get("settings", {}).get("crack_limit_mm"), 0.30),
+    )
+
     # Reinforcement verdict: code-minimum ratio (user-editable baseline) +
     # the RIGOROUS factored N-M verification. The lever-based moment estimate
     # is preliminary only - when the envelope check passes it governs instead.
@@ -405,6 +418,7 @@ def _compute_all(payload: dict) -> dict:
         "Mmax_knm": _py(Mmax),
         "shear": shear,
         "nm_check": nm,
+        "crack": crack,
         "as_uplift_req_mm2": as_uplift,
         "uplift_ok": Asc >= as_uplift if as_uplift > 0 else True,
         "stirrup": {"spacing_mm": sp, "limit_mm": sp_limit, "ok": bool(sp_ok)},
