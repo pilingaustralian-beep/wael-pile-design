@@ -412,17 +412,25 @@ def build_report(c, payload, study=None):
                     + (f"≤ 0.8·f<sub>y</sub> = {_f(0.8*fy, 0)} N/mm² ✓"
                        if cr["fs_ok"] else f"&gt; 0.8·f<sub>y</sub> = {_f(0.8*fy, 0)} N/mm² - section not elastic, VERIFY")))
         b.append(eq(f"s<sub>cc</sub> = 2·r<sub>ring</sub>·sin(π/n) = {_f(cr['s_cc_mm'], 1)} mm "
-                    f"(chord between adjacent bars; r<sub>ring</sub> = D/2 − cover − link − Ø/2 = {_f(cr['r_ring_mm'], 0)} mm);  "
-                    f"a<sub>cr</sub> = √((s<sub>cc</sub>/2)² + (c+Ø/2)²) − Ø/2 = <b>{cr['a_cr_mm']:.1f} mm</b>;  "
+                    f"(chord between adjacent bars; r<sub>ring</sub> = D/2 − c<sub>main</sub> − Ø/2 = {_f(cr['r_ring_mm'], 0)} mm);  "
+                    f"c<sub>main</sub> = cover + link = {_f(cr['c_main_mm'], 0)} mm (one cover definition: cover to the "
+                    f"surface of the main bars, used in a<sub>cr</sub> and in Eq 12);  "
+                    f"a<sub>cr</sub> = √((s<sub>cc</sub>/2)² + (c<sub>main</sub>+Ø/2)²) − Ø/2 = <b>{cr['a_cr_mm']:.1f} mm</b>;  "
                     f"A<sub>s,t</sub> = tension bars below NA only (n = {cr['n_t_bars']}) = {_f(cr['A_st_mm2'], 0)} mm²;  "
                     f"b<sub>t</sub> = chord at steel CG = {_f(cr['b_t_mm'], 1)} mm"))
         b.append(eq(f"ε<sub>m</sub> = ε<sub>1</sub> − ε<sub>2</sub> = {cr['eps1']:.2e} − {cr['eps2']:.2e} = <b>{cr['eps_m']:.2e}</b>  "
                     f"(ε<sub>1</sub> = σ<sub>c</sub>·(a′−x)/(E<sub>c,eff</sub>·x) at a′ = h = D = {_f(dia, 0)} mm (extreme tension face);  "
-                    f"ε<sub>2</sub> = b<sub>t</sub>(h−x)(a′−x)/(3E<sub>s</sub>A<sub>s,t</sub>(h−x));  ε<sub>m</sub> ≤ 0 → w = 0)"))
-        b.append(eq(f"<b>w = 3·a<sub>cr</sub>·ε<sub>m</sub> / (1 + 2·(a<sub>cr</sub> − c<sub>min</sub>)/(h−x)) = "
+                    f"ε<sub>2</sub> = b<sub>t</sub>(h−x)(a′−x)/(3E<sub>s</sub>A<sub>s,t</sub>(d<sub>t</sub>−x)) as printed in Eq 13 "
+                    f"(denominator to the tension steel, not (h−x)); ε<sub>m</sub> ≤ 0 or x ≥ d<sub>t</sub> → w = 0)"))
+        b.append(eq(f"<b>w = 3·a<sub>cr</sub>·ε<sub>m</sub> / (1 + 2·(a<sub>cr</sub> − c<sub>main</sub>)/(h−x)) = "
                     f"{cr['w_mm']:.3f} mm</b> vs adopted limit {_f(cr['limit_mm'], 2)} mm"
                     + (" (uncracked)" if cr.get("note", "").startswith("uncracked") else "")))
-        b.append(verdict(bool(cr["ok"]), "Calculated surface crack width within the adopted limit."
+        b.append(note("Eq. 13 was derived for a rectangular tension zone of width b<sub>t</sub>; for the circular "
+                      "section b<sub>t</sub> is taken as the chord at the tension steel centroid (peer-specified)."))
+        b.append(verdict(bool(cr["ok"]),
+                         "Section uncracked at SLS (ε<sub>m</sub> ≤ 0) - crack width w = 0."
+                         if cr["ok"] and cr.get("note", "").startswith("uncracked") else
+                         "Calculated surface crack width within the adopted limit."
                          if cr["ok"] else
                          "Calculated crack width EXCEEDS the adopted limit - increase reinforcement / section, "
                          "or review the limit for the exposure condition."))

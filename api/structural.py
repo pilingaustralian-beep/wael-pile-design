@@ -409,14 +409,18 @@ def crack_width_check(dia_mm, cover_mm, stirrup_dia_mm, bar_dia, num_bars,
     A_bar = math.pi * bar_dia ** 2 / 4.0
     r_ring = R - cover_mm - stirrup_dia_mm - bar_dia / 2.0
     s_cc = 2.0 * r_ring * math.sin(math.pi / num_bars)
-    a_cr = math.sqrt((s_cc / 2.0) ** 2 + (cover_mm + bar_dia / 2.0) ** 2) - bar_dia / 2.0
+    # peer-review fix: ONE cover definition - c_main = cover + link diameter
+    # is the cover to the SURFACE of the main bars; it enters a_cr (via
+    # c_main + O/2, matching the r_ring inset) and Eq 12 (c_min = c_main).
+    c_main = cover_mm + stirrup_dia_mm
+    a_cr = math.sqrt((s_cc / 2.0) ** 2 + (c_main + bar_dia / 2.0) ** 2) - bar_dia / 2.0
     # bar depths from the top face, symmetric about the vertical axis
     depths = [R + r_ring * math.cos(math.pi / num_bars + 2.0 * math.pi * k / num_bars)
               for k in range(num_bars)]
     out = dict(base)
     out.update({
         "applicable": True, "tension_dominant": False, "warning": None,
-        "r_ring_mm": r_ring, "s_cc_mm": s_cc, "a_cr_mm": a_cr,
+        "r_ring_mm": r_ring, "s_cc_mm": s_cc, "a_cr_mm": a_cr, "c_main_mm": c_main,
     })
 
     def steel_below(x):
@@ -527,11 +531,17 @@ def crack_width_check(dia_mm, cover_mm, stirrup_dia_mm, bar_dia, num_bars,
 
     fs = alpha_e * sigma_c * (d_t - x) / x
     eps1 = sigma_c * (h - x) / (E_c_eff * x)          # a' = h = D
-    eps2 = (h - x) * (h - x) / (3.0 * E_s * a_st * (h - x)) * _crack_b_t(d_t, R) \
-        if a_st > 0 else 0.0                          # b_t(h-x)(a'-x)/(3 Es As (h-x))
+    # BS 8110-2:1985 Eq 13 AS PRINTED (peer-verified against the code text):
+    #   eps2 = b_t (h-x)(a'-x) / (3 Es As (d-x))  - the denominator is the
+    # depth to the TENSION STEEL (d - x), NOT (h - x) (which would cancel).
+    # With a' = h = D: eps2 = b_t (h-x)^2 / (3 Es A_st (d_t - x)).
+    # x >= d_t (steel at or above the NA) -> no tension steel -> uncracked.
+    eps2 = 0.0
+    if a_st > 0 and (d_t - x) > 1e-9:
+        eps2 = _crack_b_t(d_t, R) * (h - x) ** 2 / (3.0 * E_s * a_st * (d_t - x))
     eps_m = eps1 - eps2
     b_t = _crack_b_t(d_t, R)
-    w = 3.0 * a_cr * eps_m / (1.0 + 2.0 * (a_cr - cover_mm) / (h - x)) \
+    w = 3.0 * a_cr * eps_m / (1.0 + 2.0 * (a_cr - c_main) / (h - x)) \
         if eps_m > 0 else 0.0
     w = max(w, 0.0)
     out.update({
@@ -541,7 +551,9 @@ def crack_width_check(dia_mm, cover_mm, stirrup_dia_mm, bar_dia, num_bars,
         "d_t_mm": d_t, "b_t_mm": b_t,
         "eps1": eps1, "eps2": eps2, "eps_m": eps_m,
         "w_mm": w, "ok": bool(w <= crack_limit_mm),
-        "note": "uncracked (eps_m <= 0)" if eps_m <= 0 else "cracked - w computed",
+        "note": ("uncracked (x >= d_t)" if (a_st > 0 and (d_t - x) <= 1e-9)
+                 else "uncracked (eps_m <= 0)" if eps_m <= 0
+                 else "cracked - w computed"),
     })
     return out
 
