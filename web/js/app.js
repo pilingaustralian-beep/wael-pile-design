@@ -99,6 +99,7 @@ function collectPayload() {
     settings: { fcu: num("conc-fcu"), fy: num("conc-fy"), fos_geotech: num("set-fos"),
                 nh: num("set-nh"), rho_min: num("set-rho"), socket_mode: $("set-socket").checked,
                 gulf_lateral: $("set-gulf").checked,
+                head_type: $("set-head").value,
                 quc_unit: $("set-quc-unit").value, quc_toe: num("set-quc-toe"),
                 rock_method: $("set-rock-method").value },
     layers: layers.map(l => ({ ...l })),
@@ -122,6 +123,7 @@ function applyPayload(p) {
   $("set-fos").value = s.fos_geotech ?? 2.5; $("set-nh").value = s.nh ?? 5;
   $("set-rho").value = s.rho_min ?? 0.4; $("set-socket").checked = !!s.socket_mode;
   $("set-gulf").checked = !!s.gulf_lateral;
+  $("set-head").value = s.head_type ?? "fixed";
   $("set-quc-unit").value = s.quc_unit ?? "MPa"; $("set-quc-toe").value = s.quc_toe ?? 0;
   $("set-rock-method").value = s.rock_method ?? "min_all";
   layers = (p.layers || []).map(l => ({ ...l }));
@@ -135,6 +137,7 @@ const SAMPLE = {
   loads: { vertical: 1800, tension: 294, horizontal: 0 },
   reinf: { bar_dia: 16, num_bars: 10, stirrup_dia: 8, stirrup_sp: 150 },
   settings: { fcu: 40, fy: 460, fos_geotech: 2.5, nh: 5, rho_min: 0.4, socket_mode: true, gulf_lateral: false,
+              head_type: "fixed",
               quc_unit: "MPa", quc_toe: 1.59, rock_method: "min_all" },
   layers: [
     { name: "Sandy Fill", type: "sand", top: 0, bottom: 2, gamma: 17, strength: 28, coef: 50, es: 15000, alpha_rock: null, rqd: null },
@@ -154,7 +157,7 @@ function exportProject() {
     reinf: { bar_dia: p.reinf.bar_dia, bar_num: p.reinf.num_bars,
              stirrup_dia: p.reinf.stirrup_dia, stirrup_sp: p.reinf.stirrup_sp },
     settings: { socket_mode: p.settings.socket_mode, fos_geotech: p.settings.fos_geotech,
-                gulf_lateral: p.settings.gulf_lateral,
+                gulf_lateral: p.settings.gulf_lateral, head_type: p.settings.head_type,
                 nh: p.settings.nh, rho_min: p.settings.rho_min, quc_unit: p.settings.quc_unit,
                 rock_method_ui: METHOD_TO_FILE[p.settings.rock_method] || "Comparative - minimum of all (Excel)",
                 quc_toe: p.settings.quc_toe, force_unit: "طن (t)" },
@@ -185,7 +188,7 @@ function importProject(file) {
                  stirrup_dia: d.reinf?.stirrup_dia, stirrup_sp: d.reinf?.stirrup_sp },
         settings: { fcu: d.loads?.fcu, fy: d.loads?.fy, fos_geotech: d.settings?.fos_geotech,
                     nh: d.settings?.nh, rho_min: d.settings?.rho_min, socket_mode: d.settings?.socket_mode,
-                    gulf_lateral: d.settings?.gulf_lateral,
+                    gulf_lateral: d.settings?.gulf_lateral, head_type: d.settings?.head_type,
                     quc_unit: d.settings?.quc_unit, quc_toe: d.settings?.quc_toe,
                     rock_method: METHOD_FROM_FILE[d.settings?.rock_method_ui] || "min_all" },
         layers: (d.layers || []).map(l => ({ name: l.Name, type: TYPE_FROM_FILE[l.Type] || "sand",

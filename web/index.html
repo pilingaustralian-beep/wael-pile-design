@@ -105,6 +105,12 @@
             <option value="adhesion">Simple Adhesion (α × UCS)</option>
           </select>
         </label>
+        <label class="span2">Pile head condition (lateral analysis)
+          <select id="set-head">
+            <option value="fixed" selected>Fixed head (restrained by pile cap / tie beams)</option>
+            <option value="free">Free head (single standalone pile)</option>
+          </select>
+        </label>
         <label class="check"><input id="set-socket" type="checkbox" checked> Socket analysis mode (ignore skin friction above rock)</label>
         <label class="check"><input id="set-gulf" type="checkbox"> Gulf practice lateral moment (add P/75 out-of-plumb to H)</label>
       </div>
@@ -112,6 +118,9 @@
       on top of the assumed 3%·P. It raises the design moment (e.g. reference case 356 → 425 kN·m) and may require a
       larger section — off by default.</p>
       <p class="hint">Toe UCS 0 = use the rock layer's own UCS at the base (leave 0 unless the borehole gives a separate toe value).</p>
+      <p class="hint">Free head (v3.2.6) uses the FD-verified Reese &amp; Matlock (1956) free-head solution: the head
+      rotates, the service deflection grows (eccentricity acts unhindered) and the moment peak sits near z/T ≈ 1.0 —
+      for isolated piles without a stiff cap. Default fixed reproduces v3.2.5 exactly.</p>
       <p class="hint">ρ<sub>min</sub> = the BS 8110-1:1997 cl. 3.12.5.3 <b>code minimum</b> (0.4% of gross area for
       columns). The engine also computes the steel <b>required for the design moment</b> (which includes the accidental
       out-of-position allowances — see the report §4.2) and uses the larger of the two; for the sample pile this gives

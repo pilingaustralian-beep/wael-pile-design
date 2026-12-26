@@ -30,7 +30,8 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from inputs import SoilLayer, PileGeometry, Loads, DesignOptions, SoilType, RockMethod
+from inputs import (SoilLayer, PileGeometry, Loads, DesignOptions, SoilType,
+                    RockMethod, PileHeadType)
 from geotechnical_pro import calculate_layered_bearing
 from structural import (
     concrete_stress_check,
@@ -47,7 +48,7 @@ from structural import (
 from reese_matlock import moment_and_distribution, head_moment_coef
 
 ENGINE_VERSION = "v2.7"
-WEB_VERSION = "v3.2.5"
+WEB_VERSION = "v3.2.6"
 KN_PER_TON = 9.80665
 
 # ---- translations of engine-emitted strings (engine internals stay untouched) ----
@@ -274,6 +275,13 @@ def build_core_objects(payload: dict):
     if toe_raw > 0:
         quc_toe_override = _ucs_to_internal(toe_raw, s.get("quc_unit", "MPa"))
 
+    # v3.2.6 (Phase 1-a): the pile-head condition is now selectable in the web
+    # UI ("fixed" default keeps v3.2.5 behavior; "free" enables the FD-verified
+    # Reese & Matlock free-head tables). Unknown values fall back to FIXED.
+    head_type = (PileHeadType.FREE
+                 if str(s.get("head_type", "fixed")).lower() == "free"
+                 else PileHeadType.FIXED)
+
     options = DesignOptions(
         fcu=fcu,
         fy=fy,
@@ -282,6 +290,7 @@ def build_core_objects(payload: dict):
         nh=_f(s.get("nh"), 5.0),
         quc_toe_override=quc_toe_override,
         gulf_lateral=bool(s.get("gulf_lateral", False)),
+        head_type=head_type,
     )
     return pile, loads, options, dia, fcu, fy
 
