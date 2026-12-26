@@ -50,6 +50,8 @@
         <label>Ground level (m)<input id="geo-ground" type="number" step="0.1" value="0.0"></label>
         <label>Water table (m)<input id="geo-gwt" type="number" step="0.1" value="-1.9"></label>
         <label>Cover (mm)<input id="geo-cover" type="number" step="5" min="30" value="75"></label>
+        <label>Exposed length above ground (m)<input id="geo-exposed" type="number" step="0.1" min="0" value="0.0"></label>
+        <label>Scour depth (m)<input id="geo-scour" type="number" step="0.1" min="0" value="0.0"></label>
       </div>
       <p class="hint">Levels relative to datum. Depths in the soil profile are measured downward from ground surface.</p>
     </section>
@@ -114,6 +116,7 @@
         <label class="check"><input id="set-socket" type="checkbox" checked> Socket analysis mode (ignore skin friction above rock)</label>
         <label class="check"><input id="set-gulf" type="checkbox"> Gulf practice lateral moment (add P/75 out-of-plumb to H)</label>
         <label class="check"><input id="set-uplift" type="checkbox"> Uplift upgrades (Phase 1-b): ξ reduction, breakout cone, K<sub>r</sub>, 0.9·W′, T·e</label>
+        <label class="check"><input id="set-slender" type="checkbox"> Slenderness &amp; buckling of the free-standing pile (Phase 1-d, BS 8110-1 cl. 3.8)</label>
         <label>γ<sub>c</sub> for W′ (kN/m³)<input id="set-gamma-c" type="number" step="0.5" min="20" max="26" value="24"></label>
         <label>ξ sand (0.7–0.8)<input id="set-xi-sand" type="number" step="0.05" min="0.5" max="1" value="0.75"></label>
         <label>ξ clay (default 1.0)<input id="set-xi-clay" type="number" step="0.05" min="0.5" max="1" value="1.0"></label>
@@ -143,6 +146,12 @@
       A<sub>s</sub> = tension bars below the NA, b<sub>t</sub> chord at their CG, a′ = h = D, f<sub>s</sub> ≤ 0.8·f<sub>y</sub>.
       α<sub>e</sub> = E<sub>s</sub>/(0.5·E<sub>c</sub>) ≈ 14.3 (long-term creep). Standalone uplift piles are
       direct-tension dominant — the clause warning is printed instead of a number.</p>
+      <p class="hint">Slenderness (Phase 1-d, default OFF): activates only with an exposed length, scour, or very soft
+      top clay (C<sub>u</sub> &lt; 15 kPa). Davisson &amp; Robinson (1965) equivalent fixity L<sub>s</sub> = 1.8·T
+      (sand, linear n<sub>h</sub>) or 1.4·R (clay/rock, Vesic k<sub>h</sub>) in the bearing stratum;
+      l<sub>e</sub> = K·(L<sub>free</sub> + L<sub>s</sub>) with K = 2.0 free / 1.2 braced; short if
+      l<sub>e</sub>/D &lt; 15 (braced) / 10 (unbraced); hard cap 60·D; slender piles get the additional moment
+      M<sub>add</sub> = N·β<sub>a</sub>·K<sub>red</sub>·D added to the ULS N–M check only.</p>
       <p class="hint">ρ<sub>min</sub> = the BS 8110-1:1997 cl. 3.12.5.3 <b>code minimum</b> (0.4% of gross area for
       columns). The engine also computes the steel <b>required for the design moment</b> (which includes the accidental
       out-of-position allowances — see the report §4.2) and uses the larger of the two; for the sample pile this gives

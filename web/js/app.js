@@ -92,7 +92,8 @@ function collectPayload() {
   return {
     project: { name: txt("proj-name"), job_number: txt("proj-job") },
     geometry: { dia: num("geo-dia"), length: num("geo-length"), cut_off: num("geo-cutoff"),
-                ground: num("geo-ground"), gwt: num("geo-gwt"), cover: num("geo-cover") },
+                ground: num("geo-ground"), gwt: num("geo-gwt"), cover: num("geo-cover"),
+                exposed_length_m: num("geo-exposed"), scour_depth_m: num("geo-scour") },
     loads: { vertical: num("load-vertical"), tension: num("load-tension"), horizontal: num("load-horizontal") },
     reinf: { bar_dia: num("reinf-bar-dia"), num_bars: num("reinf-num"),
              stirrup_dia: num("reinf-stirrup-dia"), stirrup_sp: num("reinf-stirrup-sp") },
@@ -105,6 +106,7 @@ function collectPayload() {
                 xi_sand: num("set-xi-sand"),
                 xi_clay: num("set-xi-clay"),
                 tau_cone: num("set-tau-cone"),
+                slenderness_check: $("set-slender").checked,
                 crack_limit_mm: num("set-crack-limit"),
                 quc_unit: $("set-quc-unit").value, quc_toe: num("set-quc-toe"),
                 rock_method: $("set-rock-method").value },
@@ -117,6 +119,7 @@ function applyPayload(p) {
   $("proj-job").value = p.project?.job_number ?? "";
   const g = p.geometry || {};
   $("geo-dia").value = g.dia ?? 600; $("geo-length").value = g.length ?? 8;
+  $("geo-exposed").value = g.exposed_length_m ?? 0; $("geo-scour").value = g.scour_depth_m ?? 0;
   $("geo-cutoff").value = g.cut_off ?? 0; $("geo-ground").value = g.ground ?? 0;
   $("geo-gwt").value = g.gwt ?? -1.9; $("geo-cover").value = g.cover ?? 75;
   const ld = p.loads || {};
@@ -135,6 +138,7 @@ function applyPayload(p) {
   $("set-xi-sand").value = s.xi_sand ?? 0.75;
   $("set-xi-clay").value = s.xi_clay ?? 1.0;
   $("set-tau-cone").value = s.tau_cone ?? 0;
+  $("set-slender").checked = s.slenderness_check ?? false;
   $("set-crack-limit").value = String(s.crack_limit_mm ?? 0.30);
   $("set-quc-unit").value = s.quc_unit ?? "MPa"; $("set-quc-toe").value = s.quc_toe ?? 0;
   $("set-rock-method").value = s.rock_method ?? "min_all";
@@ -145,12 +149,14 @@ function applyPayload(p) {
 /* ------------------------------------------------- sample / import / export ---- */
 const SAMPLE = {
   project: { name: "Excel Reference - Pile 600x8m", job_number: "J-2026-001" },
-  geometry: { dia: 600, length: 8.0, cut_off: 0, ground: 0, gwt: -1.9, cover: 75 },
+  geometry: { dia: 600, length: 8.0, cut_off: 0, ground: 0, gwt: -1.9, cover: 75,
+              exposed_length_m: 0, scour_depth_m: 0 },
   loads: { vertical: 1800, tension: 294, horizontal: 0 },
   reinf: { bar_dia: 16, num_bars: 10, stirrup_dia: 8, stirrup_sp: 150 },
   settings: { fcu: 40, fy: 460, fos_geotech: 2.5, nh: 5, rho_min: 0.4, socket_mode: true, gulf_lateral: false,
               head_type: "fixed",
               uplift_upgrades: false, gamma_concrete: 24, xi_sand: 0.75, xi_clay: 1.0, tau_cone: 0,
+              slenderness_check: false,
               crack_limit_mm: 0.30,
               quc_unit: "MPa", quc_toe: 1.59, rock_method: "min_all" },
   layers: [
@@ -165,7 +171,8 @@ function exportProject() {
   const doc = {
     project: { name: p.project.name, job_no: p.project.job_number, owner: "", consultant: "", contractor: "" },
     geometry: { dia: p.geometry.dia, length: p.geometry.length, cut_off: p.geometry.cut_off,
-                ground_lvl: p.geometry.ground, gwt: p.geometry.gwt },
+                ground_lvl: p.geometry.ground, gwt: p.geometry.gwt,
+                exposed_length_m: p.geometry.exposed_length_m, scour_depth_m: p.geometry.scour_depth_m },
     loads: { p_vertical: p.loads.vertical, p_tension: p.loads.tension, p_horizontal: p.loads.horizontal,
              allowable_deflection: 25, fcu: p.settings.fcu, fy: p.settings.fy },
     reinf: { bar_dia: p.reinf.bar_dia, bar_num: p.reinf.num_bars,
@@ -174,6 +181,7 @@ function exportProject() {
                 gulf_lateral: p.settings.gulf_lateral, head_type: p.settings.head_type,
                 uplift_upgrades: p.settings.uplift_upgrades, gamma_concrete: p.settings.gamma_concrete,
                 xi_sand: p.settings.xi_sand, xi_clay: p.settings.xi_clay, tau_cone: p.settings.tau_cone,
+                slenderness_check: p.settings.slenderness_check,
                 crack_limit_mm: p.settings.crack_limit_mm,
                 nh: p.settings.nh, rho_min: p.settings.rho_min, quc_unit: p.settings.quc_unit,
                 rock_method_ui: METHOD_TO_FILE[p.settings.rock_method] || "Comparative - minimum of all (Excel)",
@@ -199,7 +207,8 @@ function importProject(file) {
       applyPayload({
         project: { name: d.project?.name, job_number: d.project?.job_no },
         geometry: { dia: d.geometry?.dia, length: d.geometry?.length, cut_off: d.geometry?.cut_off,
-                    ground: d.geometry?.ground_lvl, gwt: d.geometry?.gwt, cover: 75 },
+                    ground: d.geometry?.ground_lvl, gwt: d.geometry?.gwt, cover: 75,
+                    exposed_length_m: d.geometry?.exposed_length_m, scour_depth_m: d.geometry?.scour_depth_m },
         loads: { vertical: d.loads?.p_vertical, tension: d.loads?.p_tension, horizontal: d.loads?.p_horizontal },
         reinf: { bar_dia: d.reinf?.bar_dia, num_bars: d.reinf?.bar_num,
                  stirrup_dia: d.reinf?.stirrup_dia, stirrup_sp: d.reinf?.stirrup_sp },
@@ -208,6 +217,7 @@ function importProject(file) {
                     gulf_lateral: d.settings?.gulf_lateral, head_type: d.settings?.head_type,
                     uplift_upgrades: d.settings?.uplift_upgrades, gamma_concrete: d.settings?.gamma_concrete,
                     xi_sand: d.settings?.xi_sand, xi_clay: d.settings?.xi_clay, tau_cone: d.settings?.tau_cone,
+                    slenderness_check: d.settings?.slenderness_check,
                     crack_limit_mm: d.settings?.crack_limit_mm,
                     quc_unit: d.settings?.quc_unit, quc_toe: d.settings?.quc_toe,
                     rock_method: METHOD_FROM_FILE[d.settings?.rock_method_ui] || "min_all" },

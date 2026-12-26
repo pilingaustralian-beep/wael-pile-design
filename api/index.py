@@ -45,6 +45,7 @@ from structural import (
     shear_check,
     nm_design_check,
     crack_width_check,
+    slenderness_buckling_check,
 )
 from reese_matlock import moment_and_distribution, head_moment_coef
 
@@ -378,8 +379,53 @@ def _compute_all(payload: dict) -> dict:
         N_tens = -options.fos_structural * loads.working_tension
     else:
         Mu_tens, N_tens = 0.0, None
+    # v3.2.6 Phase 1-d: slenderness & buckling of the free-standing portion
+    # (peer-approved scope; DISABLED by default - when OFF nothing is computed
+    # and v3.2.5 results are byte-stable). The additional moment M_add joins
+    # the ULS N-M check below (NOT the service crack check).
+    slender = None
+    M_design = Mmax
+    if bool(payload.get("settings", {}).get("slenderness_check", False)):
+        g_geom = payload.get("geometry", {})
+        L_exp = max(0.0, _f(g_geom.get("exposed_length_m"), 0.0))
+        L_sc = max(0.0, _f(g_geom.get("scour_depth_m"), 0.0))
+        # very soft top clay (C_u < 15 kPa) triggers the check (peer scope)
+        soft_m = 0.0
+        for rl in payload.get("layers", []):
+            if str(rl.get("type", "")).lower() == "clay" and _f(rl.get("strength"), 0.0) < 15.0:
+                soft_m += max(0.0, _f(rl.get("bottom"), 0.0) - _f(rl.get("top"), 0.0))
+        # bearing stratum = layer containing the pile toe (fixity forms there)
+        pile_top = abs(pile.cut_off_level - pile.ground_level)
+        toe_depth = pile_top + pile.pile_length
+        toe_layer = None
+        for rl in payload.get("layers", []):
+            if _f(rl.get("top"), 0.0) <= toe_depth <= _f(rl.get("bottom"), 0.0):
+                toe_layer = rl
+                break
+        if toe_layer is None and payload.get("layers"):
+            toe_layer = payload["layers"][-1]
+        soil_toe = str(toe_layer.get("type", "clay")).lower() if toe_layer else "clay"
+        es_toe = _f(toe_layer.get("es"), 0.0) if toe_layer else 0.0
+        # balance point of the N-M envelope (N at max M) for K_red; the
+        # 0.25*fcu*Ac fallback is the peer-approved alternative
+        try:
+            N_bal = N_pts[M_pts.index(max(M_pts))] if M_pts else 0.0
+        except (ValueError, IndexError):
+            N_bal = 0.0
+        if N_bal <= 0:
+            N_bal = 0.25 * fcu * Ac / 1000.0
+        slender = slenderness_buckling_check(
+            dia / 1000.0, options.E_concrete, options.nh, es_toe, soil_toe,
+            L_exp, L_sc, soft_m, max(dia / 1000.0, pile.pile_length - L_exp - L_sc),
+            braced=(options.head_type == PileHeadType.FIXED),
+            fcu=fcu, fy=fy, Ac_mm2=Ac, Asc_mm2=Asc, N_uls_kN=N_comp, N_bal_kN=N_bal,
+            enabled=True,
+        )
+        if slender is not None and slender.get("M_add_knm", 0.0) > 0:
+            M_design = Mmax + slender["M_add_knm"]
+
     nm = nm_design_check([_py(x) for x in N_pts], [_py(x) for x in M_pts],
-                         Mmax, N_comp, N_ult, Mu_tens_kNm=Mu_tens, N_tens_kN=N_tens)
+                         M_design, N_comp, N_ult, Mu_tens_kNm=Mu_tens, N_tens_kN=N_tens)
 
     # v3.2.6 Phase 1-c: BS 8110-2:1985 cl. 3.8.3 crack width - SERVICE loads
     # only (M_service = M_u/1.5; the factored moment never enters Eq 12/13).
@@ -420,6 +466,7 @@ def _compute_all(payload: dict) -> dict:
         "nm_check": nm,
         "crack": crack,
         "as_uplift_req_mm2": as_uplift,
+        **({"slender": slender, "M_design_knm": _py(M_design)} if slender is not None else {}),
         "uplift_ok": Asc >= as_uplift if as_uplift > 0 else True,
         "stirrup": {"spacing_mm": sp, "limit_mm": sp_limit, "ok": bool(sp_ok)},
         "nm_diagram": {"N": [_py(x) for x in N_pts], "M": [_py(x) for x in M_pts]},

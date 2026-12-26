@@ -434,6 +434,50 @@ def build_report(c, payload, study=None):
                          if cr["ok"] else
                          "Calculated crack width EXCEEDS the adopted limit - increase reinforcement / section, "
                          "or review the limit for the exposure condition."))
+
+    # v3.2.6 Phase 1-d: slenderness & buckling of the free-standing portion
+    sl = st.get("slender")
+    if sl is not None:
+        b.append(p("<b>4.7 Slenderness &amp; buckling of the free-standing pile - BS 8110-1:1997 "
+                   "cl. 3.8.1.3 / 3.8.1.7 / 3.8.3.1 &amp; 3.8.3.7 (Table 3.21)</b>"))
+        if not sl["active"]:
+            b.append(note("Check enabled but <b>not triggered</b> - " + _esc(sl["note"]) + "."))
+        else:
+            b.append(eq(f"Triggered by: {'; '.join(_esc(t) for t in sl['triggered_by'])}.  "
+                        f"L<sub>free</sub> = exposed + scour = {_f(sl['L_free_m'], 2)} m;  "
+                        f"L<sub>embed</sub> = {_f(sl['L_embed_m'], 2)} m;  "
+                        f"E<sub>p</sub>I<sub>p</sub> (gross) = {_f(sl['EI_knm2'] / 1000.0, 1)} MN·m²;  "
+                        f"bearing stratum at the toe: {_esc(sl['soil_toe'])} (E<sub>s</sub> = {_f(sl['es_toe_kpa'], 0)} kPa)"))
+            if sl["soil_toe"] == "sand":
+                b.append(eq(f"Davisson &amp; Robinson (1965), linear n<sub>h</sub> = {_f(sl['nh_MN_m3'], 2)} MN/m³:  "
+                            f"T = (E<sub>p</sub>I<sub>p</sub>/n<sub>h</sub>)^(1/5) = {_f(sl['T_m'], 3)} m → "
+                            f"L<sub>s</sub> = 1.8·T = {_f(sl['L_s_m'], 3)} m  ({_esc(sl['validity'])})"))
+            else:
+                b.append(eq(f"Davisson &amp; Robinson (1965), constant k<sub>h</sub> - Vesic (1961): "
+                            f"k<sub>h</sub> = 0.65·(E<sub>s</sub>·D⁴/E<sub>p</sub>I<sub>p</sub>)^(1/12)·(E<sub>s</sub>/D) = "
+                            f"{_f(sl['k_h_knm3'], 0)} kN/m³;  k<sub>1</sub> = k<sub>h</sub>·D = {_f(sl['k_1_knm2'], 0)} kN/m²;  "
+                            f"R = (E<sub>p</sub>I<sub>p</sub>/k<sub>1</sub>)^(1/4) = {_f(sl['R_m'], 3)} m → "
+                            f"L<sub>s</sub> = 1.4·R = {_f(sl['L_s_m'], 3)} m  ({_esc(sl['validity'])})"))
+            b.append(eq(f"l<sub>e</sub> = K·(L<sub>free</sub> + L<sub>s</sub>) = {_f(sl['K'], 1)} × ({_f(sl['L_free_m'], 2)} + {_f(sl['L_s_m'], 3)}) = "
+                        f"<b>{_f(sl['l_e_m'], 2)} m</b>  (K = 2.0 free head / 1.2 braced);  "
+                        f"l<sub>e</sub>/D = <b>{sl['le_over_D']:.2f}</b> vs {_f(sl['limit_le_over_D'], 0)} "
+                        f"({'braced' if sl['braced'] else 'unbraced'});  cap 60·D = {_f(60.0 * dia / 1000.0, 1)} m"))
+            if sl["over_60D"]:
+                b.append(verdict(False, _esc(sl["note"])))
+            elif sl["category"] == "short":
+                b.append(verdict(True, _esc(sl["note"])))
+            else:
+                b.append(eq(f"β<sub>a</sub> = (l<sub>e</sub>/D)²/2000 = {sl['beta_a']:.4f} (Table 3.21 source formula: "
+                            f"12→0.072, 15→0.113, 20→0.20, 30→0.45);  "
+                            f"N<sub>uz</sub> = 0.45·f<sub>cu</sub>·A<sub>c</sub> + 0.95·f<sub>y</sub>·A<sub>sc</sub> = {_f(sl['N_uz_kn'], 0)} kN;  "
+                            f"N<sub>bal</sub> = {_f(sl['N_bal_kn'], 0)} kN (balance point of the §4.5 N–M envelope);  "
+                            f"N = 1.5·P = {_f(sl['N_uls_kn'], 0)} kN → K<sub>red</sub> = min((N<sub>uz</sub>−N)/(N<sub>uz</sub>−N<sub>bal</sub>), 1) = "
+                            f"{sl['K_red']:.3f}"))
+                b.append(eq(f"a<sub>u</sub> = β<sub>a</sub>·K<sub>red</sub>·D = {_f(sl['a_u_mm'], 1)} mm → "
+                            f"<b>M<sub>add</sub> = N·a<sub>u</sub> = {_f(sl['M_add_knm'], 1)} kN·m</b>, added to the ULS compression case: "
+                            f"M<sub>u</sub> = {_f(st['Mmax_knm'], 1)} + {_f(sl['M_add_knm'], 1)} = {_f(st.get('M_design_knm'), 1)} kN·m checked in §4.5. "
+                            f"M<sub>add</sub> does NOT enter the service crack check (§4.6)."))
+                b.append(verdict(True, _esc(sl["note"]) + " - see the §4.5 verdict with the amplified moment."))
     sec("Structural Design", b)
 
     # ============================================= 5. settlement ==========
@@ -479,12 +523,18 @@ def build_report(c, payload, study=None):
         vrow("Crack width (BS 8110-2)", f"≤ {_f(st['crack']['limit_mm'], 2)} mm",
              (f"{st['crack']['w_mm']:.3f} mm" if st['crack'].get('w_mm') is not None else "not assessed (direct tension)"),
              st["crack"]["ok"] if st["crack"].get("ok") is not None else True),
+        *([vrow("Slenderness (BS 8110-1)",
+                f"l<sub>e</sub>/D &lt; {_f(st['slender']['limit_le_over_D'], 0)}; cap 60·D = {_f(60.0 * dia / 1000.0, 1)} m",
+                (f"l<sub>e</sub>/D = {st['slender']['le_over_D']:.1f} ({st['slender']['category']})"
+                 + (f", M<sub>add</sub> = {_f(st['slender']['M_add_knm'], 1)} kN·m" if st['slender']['M_add_knm'] > 0 else "")),
+                st["slender"]["ok"])] if st.get("slender") is not None else []),
         vrow("Link spacing", f"≤ {_f(sp_lim, 0)} mm", f"{_f(stirrup_sp, 0)} mm", st["stirrup"]["ok"]),
     ]
     all_ok = g["FoS"] >= fos_req and (T <= 0 or g["FoS_tension"] >= fos_t_req) and st["concrete_stress_ok"] \
         and st["utilization_vs_safe"] <= 1.0 and st["rho_ok"] and st["stirrup"]["ok"] \
         and st["shear"]["ok"] and st["nm_check"]["ok"] and (T <= 0 or st["uplift_ok"]) \
-        and st["crack"].get("ok") is not False
+        and st["crack"].get("ok") is not False \
+        and (st.get("slender") is None or st["slender"].get("ok") is not False)
     overall = ("ADEQUATE" if all_ok else "NOT ADEQUATE - see failed checks")
     concl = (f"The proposed bored pile Ø{_f(dia, 0)} mm × {_f(pile.pile_length)} m "
              f"({bar_num}×Ø{_f(bar_dia, 0)}, links Ø{_f(stirrup_dia, 0)}@{_f(stirrup_sp, 0)}) under "

@@ -562,3 +562,142 @@ def _crack_b_t(d_t, R):
     """Chord width of the circular section at depth d_t (tension steel CG)."""
     half = math.sqrt(max(R * R - (d_t - R) ** 2, 0.0))
     return 2.0 * half
+
+
+
+def slenderness_buckling_check(D_m, E_c_mpa, nh_MN_m3, es_toe_kpa, soil_toe,
+                               L_exposed_m, L_scour_m, soft_clay_m, L_embed_m,
+                               braced, fcu, fy, Ac_mm2, Asc_mm2, N_uls_kN,
+                               N_bal_kN, enabled):
+    """Slenderness & additional moment of the FREE-STANDING pile portion
+    (BS 8110-1:1997 cl. 3.8.1.3, cl. 3.8.1.7, cl. 3.8.3.1 & 3.8.3.7 with
+    Table 3.21) - peer-approved item 1-d scope. DISABLED by default; when
+    enabled=False this returns None and v3.2.5 behavior is preserved byte-safe.
+
+    Activation (peer scope): only when L_exposed > 0, or scour > 0, or a very
+    soft top clay (C_u < 15 kPa) exists. The soft clay TRIGGERS the check but
+    does NOT add to the free length (peer-specified l_e = K(L_exposed + L_s)).
+
+    Davisson & Robinson (1965) equivalent fixity depth, computed in the
+    BEARING STRATUM (the layer at the pile toe - where fixity forms):
+      linear-kh soil (sand):        T = (E_p I_p / n_h)^(1/5);  L_s = 1.8 T
+      constant-kh soil (clay/rock): Vesic (1961) k_h = 0.65 ((E_s D^4)/(E_p I_p))
+                                    ^(1/12) (E_s/D) [kN/m3]; the beam equation
+                                    needs k per unit pile length, so
+                                    k_1 = k_h * D [kN/m2]; R = (E_p I_p/k_1)^(1/4);
+                                    L_s = 1.4 R
+      validity: the embedded length below the free region should be >= 4T
+      (or 4R); when it is shorter the pile is rigid (Davisson short-pile
+      class) and the FULL embedded length is conservatively taken as the
+      equivalent fixed depth (peer-flagged interpretation).
+    Effective length: l_e = K (L_free + L_s), K = 2.0 free head (cantilever),
+    K = 1.2 fixed/braced head (peer range 1.0-1.2).
+    Classification (cl. 3.8.1.3): SHORT if l_e/D < 15 (braced) or < 10
+    (unbraced), else SLENDER. Hard cap (cl. 3.8.1.7): l_e > 60 D -> FAIL.
+    Additional moment (cl. 3.8.3.1 & 3.8.3.7, Table 3.21 source formula):
+      beta_a = (l_e/D)^2 / 2000
+      N_uz = 0.45 fcu Ac + 0.95 fy Asc            (peer-verified formula)
+      K_red = min((N_uz - N)/(N_uz - N_bal), 1.0), N = 1.5 P (ULS)
+      a_u = beta_a * K_red * D;  M_add = N * a_u  -> joins the N-M check
+      (NOT the service crack check of Phase 1-c).
+    """
+    if not enabled:
+        return None
+    E_p_I_p = E_c_mpa * 1000.0 * math.pi * D_m ** 4 / 64.0      # kN.m2 (gross, uncracked)
+    E_p_I_p_MN = E_p_I_p / 1000.0                               # MN.m2
+    triggered_by = []
+    if L_exposed_m > 0:
+        triggered_by.append(f"exposed length {L_exposed_m:.2f} m")
+    if L_scour_m > 0:
+        triggered_by.append(f"scour depth {L_scour_m:.2f} m")
+    if soft_clay_m > 0:
+        triggered_by.append(f"very soft top clay C_u < 15 kPa ({soft_clay_m:.2f} m)")
+    active = len(triggered_by) > 0
+    L_free = max(0.0, L_exposed_m) + max(0.0, L_scour_m)
+    braced = bool(braced)
+    out = {
+        "active": active, "triggered_by": triggered_by,
+        "L_exposed_m": L_exposed_m, "L_scour_m": L_scour_m, "soft_clay_m": soft_clay_m,
+        "L_free_m": L_free, "EI_knm2": E_p_I_p, "K": (1.2 if braced else 2.0),
+        "braced": braced, "soil_toe": soil_toe, "es_toe_kpa": es_toe_kpa,
+        "nh_MN_m3": nh_MN_m3, "T_m": None, "k_h_knm3": None, "k_1_knm2": None,
+        "R_m": None, "L_s_m": None, "L_embed_m": L_embed_m, "validity": None,
+        "l_e_m": None, "le_over_D": None, "limit_le_over_D": (15 if braced else 10),
+        "category": None, "over_60D": None, "beta_a": None, "N_uz_kn": None,
+        "N_bal_kn": N_bal_kN, "N_uls_kn": N_uls_kN, "K_red": None,
+        "a_u_mm": None, "M_add_knm": 0.0, "ok": True, "note": "",
+    }
+    if not active:
+        out["note"] = ("check enabled but not triggered - no free-standing length "
+                       "and no very soft top clay (C_u < 15 kPa)")
+        return out
+
+    # Davisson & Robinson equivalent fixity depth in the bearing stratum
+    if soil_toe == "sand" and nh_MN_m3 > 0:
+        T = (E_p_I_p_MN / nh_MN_m3) ** 0.2                      # m (E [MN/m2], nh [MN/m3])
+        L_s = min(1.8 * T, L_embed_m)
+        out["T_m"] = T
+        out["validity"] = ("embedded %.2f m >= 4T = %.2f m - long-pile formula applies"
+                           % (L_embed_m, 4.0 * T)) if L_embed_m >= 4.0 * T else \
+                          ("embedded %.2f m < 4T = %.2f m - rigid (short) pile: full "
+                           "embedded length conservatively taken as L_s" % (L_embed_m, 4.0 * T))
+    else:
+        T = None
+        if es_toe_kpa > 0:
+            k_h = 0.65 * ((es_toe_kpa * D_m ** 4) / E_p_I_p) ** (1.0 / 12.0) \
+                * (es_toe_kpa / D_m)                            # kN/m3
+            k_1 = k_h * D_m                                     # kN/m2 (per unit length)
+            R = (E_p_I_p / k_1) ** 0.25                         # m
+            L_s = min(1.4 * R, L_embed_m)
+            out["k_h_knm3"] = k_h
+            out["k_1_knm2"] = k_1
+            out["R_m"] = R
+            out["validity"] = ("embedded %.2f m >= 4R = %.2f m - long-pile formula applies"
+                               % (L_embed_m, 4.0 * R)) if L_embed_m >= 4.0 * R else \
+                              ("embedded %.2f m < 4R = %.2f m - rigid (short) pile: full "
+                               "embedded length conservatively taken as L_s" % (L_embed_m, 4.0 * R))
+        else:
+            L_s = L_embed_m
+            out["validity"] = "no toe Es available - L_s taken as the full embedded length"
+        out["T_m"] = None
+    out["L_s_m"] = L_s
+    l_e = out["K"] * (L_free + L_s)
+    ratio = l_e / D_m if D_m > 0 else 0.0
+    out["l_e_m"] = l_e
+    out["le_over_D"] = ratio
+    over_60 = l_e > 60.0 * D_m
+    out["over_60D"] = bool(over_60)
+    if over_60:
+        # BS 8110-1 cl. 3.8.1.7: columns with l_0 > 60 b are not permitted
+        out["category"] = "excessive"
+        out["ok"] = False
+        out["note"] = (f"l_e = {l_e:.2f} m > 60*D = {60.0 * D_m:.2f} m - "
+                       "slenderness beyond the code cap (cl. 3.8.1.7) - NOT PERMITTED")
+        return out
+    if ratio < out["limit_le_over_D"]:
+        out["category"] = "short"
+        out["ok"] = True
+        out["note"] = (f"l_e/D = {ratio:.2f} < {out['limit_le_over_D']} ({'braced' if braced else 'unbraced'}) "
+                       "- SHORT: no additional moment required (cl. 3.8.1.3)")
+        return out
+    # SLENDER: additional moment (cl. 3.8.3.1 & 3.8.3.7, Table 3.21)
+    beta_a = ratio ** 2 / 2000.0
+    N_uz = (0.45 * fcu * Ac_mm2 + 0.95 * fy * Asc_mm2) / 1000.0   # kN
+    denom = N_uz - N_bal_kN
+    if denom > 1e-9:
+        K_red = min((N_uz - N_uls_kN) / denom, 1.0)
+    else:
+        K_red = 1.0
+    K_red = max(K_red, 0.0)
+    a_u_mm = beta_a * K_red * (D_m * 1000.0)
+    M_add = N_uls_kN * a_u_mm / 1000.0                            # kN.m
+    out["category"] = "slender"
+    out["beta_a"] = beta_a
+    out["N_uz_kn"] = N_uz
+    out["K_red"] = K_red
+    out["a_u_mm"] = a_u_mm
+    out["M_add_knm"] = M_add
+    out["ok"] = True   # the verdict comes from the N-M check with M + M_add
+    out["note"] = (f"SLENDER (l_e/D = {ratio:.2f} >= {out['limit_le_over_D']}): additional moment "
+                   f"M_add = {M_add:.1f} kN.m added to the ULS N-M check (cl. 3.8.3.1 & 3.8.3.7)")
+    return out
