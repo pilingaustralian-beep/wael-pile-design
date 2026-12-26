@@ -478,6 +478,39 @@ def build_report(c, payload, study=None):
                             f"M<sub>u</sub> = {_f(st['Mmax_knm'], 1)} + {_f(sl['M_add_knm'], 1)} = {_f(st.get('M_design_knm'), 1)} kN·m checked in §4.5. "
                             f"M<sub>add</sub> does NOT enter the service crack check (§4.6)."))
                 b.append(verdict(True, _esc(sl["note"]) + " - see the §4.5 verdict with the amplified moment."))
+
+    # v3.2.6 Phase 1-e: downdrag / negative skin friction (Fellenius)
+    dn = st.get("downdrag")
+    if dn is not None:
+        b.append(p("<b>4.8 Negative skin friction / downdrag - Fellenius method</b>"))
+        if not dn["active"]:
+            b.append(note("Downdrag enabled but <b>no compressible layer is designated</b> - " + _esc(dn["note"]) + "."))
+        else:
+            for e in dn["layers"]:
+                if dn["method"] == "beta":
+                    b.append(eq(f"{_esc(e['name'])} ({_esc(e['type'])}) {_f(e['z_top_m'], 2)}–{_f(e['z_bot_m'], 2)} m:  "
+                                f"f<sub>n</sub> = β·σ′<sub>v</sub>(mid) = {_f(e['beta'], 2)} × {_f(e['sigma_mid_kpa'], 1)} kPa = "
+                                f"<b>{_f(e['f_n_kpa'], 2)} kPa</b> → Q<sub>dnd</sub> = f<sub>n</sub>·π·D·Δz = "
+                                f"{_f(e['f_n_kpa'], 2)}×{_f(dn['perimeter_m'], 3)}×{_f(e['thickness_m'], 2)} = "
+                                f"<b>{_f(e['Q_dnd_kn'], 1)} kN</b>"))
+                else:
+                    b.append(eq(f"{_esc(e['name'])} ({_esc(e['type'])}) {_f(e['z_top_m'], 2)}–{_f(e['z_bot_m'], 2)} m:  "
+                                f"f<sub>n</sub> = f<sub>s</sub> (engine) = <b>{_f(e['f_n_kpa'], 2)} kPa</b> → Q<sub>dnd</sub> = "
+                                f"f<sub>n</sub>·π·D·Δz = {_f(e['f_n_kpa'], 2)}×{_f(dn['perimeter_m'], 3)}×{_f(e['thickness_m'], 2)} = "
+                                f"<b>{_f(e['Q_dnd_kn'], 1)} kN</b>"))
+            b.append(eq(f"Neutral plane (conservative Phase-1 rule) = bottom of the deepest compressible layer = "
+                        f"<b>{_f(dn['NP_depth_m'], 2)} m</b>;  <b>Q<sub>drag</sub> = Σ Q<sub>dnd</sub> = {_f(dn['Q_drag_kn'], 1)} kN</b> "
+                        f"(perimeter π·D = {_f(dn['perimeter_m'], 3)} m)"))
+            b.append(eq(f"Applied ONLY to the structural side:  §4.1 working stress uses N = P + Q<sub>drag</sub> = "
+                        f"{_f(P + dn['Q_drag_kn'], 0)} kN (σ<sub>c</sub> = {st['working_stress_mpa']:.2f} MPa vs "
+                        f"{_f(st['allowable_stress_mpa'], 1)} MPa allowable);  §4.5 N–M uses N = 1.5·(P + Q<sub>drag</sub>) = "
+                        f"{_f(1.5 * (P + dn['Q_drag_kn']), 0)} kN;  §5 settlement runs with P + Q<sub>drag</sub> "
+                        f"(all three settlement terms are linear in the service axial load)."))
+            b.append(note("<b>The critical rule (peer-specified):</b> the dragload is <b>NOT deducted</b> from the "
+                          "geotechnical Q<sub>u</sub> - the FoS in §3 is unchanged - and it does <b>NOT</b> enter the "
+                          "service crack check (§4.6)." + ((" " + _esc(dn["note"])) if dn.get("note") else "")))
+            b.append(verdict(True, f"Dragload Q<sub>drag</sub> = {_f(dn['Q_drag_kn'], 1)} kN acts at the neutral plane; "
+                             "the structural checks above already include it."))
     sec("Structural Design", b)
 
     # ============================================= 5. settlement ==========
@@ -523,6 +556,10 @@ def build_report(c, payload, study=None):
         vrow("Crack width (BS 8110-2)", f"≤ {_f(st['crack']['limit_mm'], 2)} mm",
              (f"{st['crack']['w_mm']:.3f} mm" if st['crack'].get('w_mm') is not None else "not assessed (direct tension)"),
              st["crack"]["ok"] if st["crack"].get("ok") is not None else True),
+        *([vrow("Downdrag (Fellenius)", "not deducted from Q<sub>u</sub>",
+                (f"Q<sub>drag</sub> = {_f(st['downdrag']['Q_drag_kn'], 0)} kN @ NP {_f(st['downdrag']['NP_depth_m'], 1)} m"
+                 if st['downdrag']['active'] else "no compressible layer designated"),
+                True)] if st.get("downdrag") is not None else []),
         *([vrow("Slenderness (BS 8110-1)",
                 f"l<sub>e</sub>/D &lt; {_f(st['slender']['limit_le_over_D'], 0)}; cap 60·D = {_f(60.0 * dia / 1000.0, 1)} m",
                 (f"l<sub>e</sub>/D = {st['slender']['le_over_D']:.1f} ({st['slender']['category']})"

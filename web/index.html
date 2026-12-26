@@ -117,6 +117,8 @@
         <label class="check"><input id="set-gulf" type="checkbox"> Gulf practice lateral moment (add P/75 out-of-plumb to H)</label>
         <label class="check"><input id="set-uplift" type="checkbox"> Uplift upgrades (Phase 1-b): ξ reduction, breakout cone, K<sub>r</sub>, 0.9·W′, T·e</label>
         <label class="check"><input id="set-slender" type="checkbox"> Slenderness &amp; buckling of the free-standing pile (Phase 1-d, BS 8110-1 cl. 3.8)</label>
+        <label class="check"><input id="set-downdrag" type="checkbox"> Negative skin friction / downdrag (Phase 1-e, Fellenius)</label>
+        <label class="check"><input id="set-downdrag-beta" type="checkbox"> Downdrag by β·σ′<sub>v</sub> method (β defaults: clay 0.25 / sand·fill 0.40 / rock 0.30; per-layer <code>beta_dnd</code> override via JSON import)</label>
         <label>γ<sub>c</sub> for W′ (kN/m³)<input id="set-gamma-c" type="number" step="0.5" min="20" max="26" value="24"></label>
         <label>ξ sand (0.7–0.8)<input id="set-xi-sand" type="number" step="0.05" min="0.5" max="1" value="0.75"></label>
         <label>ξ clay (default 1.0)<input id="set-xi-clay" type="number" step="0.05" min="0.5" max="1" value="1.0"></label>
@@ -208,7 +210,7 @@
             <tr>
               <th>Name</th><th>Type</th><th>Top&nbsp;(m)</th><th>Bot&nbsp;(m)</th>
               <th>γ&nbsp;(kN/m³)</th><th>φ°&nbsp;/&nbsp;Cu&nbsp;/&nbsp;UCS</th><th>Nq&nbsp;/&nbsp;α&nbsp;/&nbsp;Nc</th>
-              <th>Es&nbsp;(kPa)</th><th>α&nbsp;rock</th><th>RQD</th><th></th>
+              <th>Es&nbsp;(kPa)</th><th>α&nbsp;rock</th><th>RQD</th><th title="Mark as compressible for the downdrag (Fellenius) check">Compr.</th><th></th>
             </tr>
           </thead>
           <tbody id="layers-body"></tbody>

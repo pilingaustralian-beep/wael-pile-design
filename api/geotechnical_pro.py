@@ -120,10 +120,15 @@ def _breakout_cone(rock_tens: list, D_m: float, toe_depth: float, gwt_depth: flo
     }
 
 
-def calculate_layered_bearing(layers: list[SoilLayer], pile: PileGeometry, loads: Loads, options: DesignOptions):
+def calculate_layered_bearing(layers: list[SoilLayer], pile: PileGeometry, loads: Loads, options: DesignOptions,
+                              extra_axial_kn: float = 0.0):
     """
     Calculates bearing capacity by iterating through soil layers.
     Includes GWT effects, Critical Depth, multi rock-socket methods, improved settlement.
+    v3.2.6 Phase 1-e: extra_axial_kn adds the Fellenius dragload to the SERVICE
+    load that drives the settlement terms (S1-S3 are linear in it). The FoS
+    below uses loads.working_vertical UNTOUCHED - the dragload is never
+    deducted from Q_u.
     """
     total_Qs_comp = 0.0
     total_Qs_tens = 0.0
@@ -240,7 +245,13 @@ def calculate_layered_bearing(layers: list[SoilLayer], pile: PileGeometry, loads
                 "L (m)": f"{seg_length:.2f}",
                 "Area (m²)": f"{As_seg:.2f}",
                 "Formula": calc_note,
-                "Qs (kN)": round(qs_layer, 2)
+                "Qs (kN)": round(qs_layer, 2),
+                # v3.2.6 Phase 1-e numeric mirrors for the downdrag module
+                "fs_kpa": round(f_s, 2),
+                "sigma_mid_kpa": round(sigma_mid, 1),
+                "seg_len_m": round(seg_length, 4),
+                "z_top_m": z_start,
+                "z_bot_m": z_end,
             })
 
         current_sigma_v_eff = get_sigma_eff(L_bottom)
@@ -317,7 +328,10 @@ def calculate_layered_bearing(layers: list[SoilLayer], pile: PileGeometry, loads
     Es_tip = toe_Es if toe_Es else Es_friction
 
     Ep = options.E_concrete * 1000.0
-    P_service = loads.working_vertical if loads.working_vertical > 0 else 1.0
+    # v3.2.6 Phase 1-e: the settlement terms see the dragged service load
+    # (P + Q_drag) when downdrag is active; the FoS below uses the raw load.
+    P_service = (loads.working_vertical + extra_axial_kn
+                 if (loads.working_vertical + extra_axial_kn) > 0 else 1.0)
     Qu_temp = total_Qs_comp + Qb
     tip_ratio = Qb / Qu_temp if Qu_temp > 0 else 0.3
     tip_ratio = max(0.1, min(0.7, tip_ratio))
@@ -460,3 +474,87 @@ def calculate_layered_bearing(layers: list[SoilLayer], pile: PileGeometry, loads
         "Es_tip": Es_tip,
         "avg_Es_all": avg_Es
     }
+
+
+def downdrag_fellenius(segments, raw_layers, D_m, pile_top_m, toe_depth_m,
+                       beta_method=False):
+    """v3.2.6 Phase 1-e: negative skin friction / downdrag (Fellenius method).
+
+    Peer-approved scope:
+    - Payload layers flagged "compressible" reverse their skin friction as a
+      DOWNWARD drag load on the pile shaft.
+    - f_n = f_s (the engine's own unit friction for that segment, including
+      the critical-depth cap) by default; or the beta method
+      f_n = beta * sigma'_v(mid) with peer defaults by soil type
+      (clay 0.25, sand/fill 0.40, rock 0.30) and an optional per-layer
+      beta_dnd override. sigma'_v follows the engine convention
+      gamma' = gamma - 9.81 below the water table (the segment's own
+      sigma_mid value is reused, so both methods see identical stresses).
+    - Neutral plane (clearly-stated conservative Phase-1 rule): the bottom of
+      the DEEPEST compressible layer; the full dragload acts above it.
+    - THE CRITICAL RULE (peer-specified): the dragload is NOT deducted from
+      the geotechnical Q_u (the FoS is untouched). It is added ONLY to the
+      structural section check (working stress with P + Q_drag and the N-M
+      check with 1.5*(P + Q_drag)) and to the settlement, which re-runs with
+      P + Q_drag (all settlement terms are linear in the service axial load).
+    Segments and raw_layers are consumed in the SAME order with the SAME
+    clipping rule (z_start = max(top, pile_top), z_end = min(bottom, toe)).
+    """
+    segs = list(segments or [])
+    out = {"active": False, "method": ("beta" if beta_method else "fs"),
+           "layers": [], "Q_drag_kn": 0.0, "NP_depth_m": None,
+           "perimeter_m": math.pi * D_m, "note": ""}
+    if not segs:
+        out["note"] = "no bearing segments available"
+        return out
+    si = 0
+    deepest = None
+    for li, rl in enumerate(raw_layers or []):
+        top = float(rl.get("top") or 0.0)
+        bottom = float(rl.get("bottom") or 0.0)
+        z_start = max(top, pile_top_m)
+        z_end = min(bottom, toe_depth_m)
+        if z_end <= z_start:
+            continue
+        if si >= len(segs):
+            break
+        seg = segs[si]
+        si += 1
+        if not rl.get("compressible"):
+            continue
+        beta_used = None
+        if beta_method:
+            beta_used = rl.get("beta_dnd")
+            if beta_used is None:
+                beta_used = {"clay": 0.25, "sand": 0.40, "rock": 0.30}.get(
+                    str(rl.get("type", "clay")).lower(), 0.30)
+            f_n = beta_used * (seg.get("sigma_mid_kpa") or 0.0)
+        else:
+            f_n = seg.get("fs_kpa") or 0.0
+        thickness = seg.get("seg_len_m") or (z_end - z_start)
+        q_dnd = f_n * math.pi * D_m * thickness
+        ignored = "ignored" in str(seg.get("Formula", "")).lower()
+        out["layers"].append({
+            "name": rl.get("name", f"Layer {li + 1}"),
+            "type": str(rl.get("type", "")).lower(),
+            "z_top_m": z_start, "z_bot_m": z_end, "thickness_m": thickness,
+            "f_n_kpa": f_n, "beta": beta_used,
+            "sigma_mid_kpa": seg.get("sigma_mid_kpa"),
+            "engine_fs_kpa": seg.get("fs_kpa"),
+            "Q_dnd_kn": q_dnd, "socket_ignored": ignored,
+        })
+        out["Q_drag_kn"] += q_dnd
+        if deepest is None or z_end > deepest:
+            deepest = z_end
+    if not out["layers"]:
+        out["note"] = ("no compressible layer designated - mark layers as "
+                       "compressible in the soil profile to activate downdrag")
+        return out
+    out["active"] = True
+    out["NP_depth_m"] = deepest
+    warned = [e["name"] for e in out["layers"] if e["socket_ignored"] and e["f_n_kpa"] == 0.0]
+    if warned:
+        out["note"] = ("socket-ignored layers carry engine f_s = 0 - their "
+                       "downdrag is not assessed in the f_n = f_s method "
+                       "(peer note): " + ", ".join(str(w) for w in warned))
+    return out

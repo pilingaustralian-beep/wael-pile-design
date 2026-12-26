@@ -32,7 +32,7 @@ from fastapi.responses import JSONResponse
 
 from inputs import (SoilLayer, PileGeometry, Loads, DesignOptions, SoilType,
                     RockMethod, PileHeadType)
-from geotechnical_pro import calculate_layered_bearing
+from geotechnical_pro import calculate_layered_bearing, downdrag_fellenius
 from structural import (
     concrete_stress_check,
     get_concrete_modulus,
@@ -112,6 +112,9 @@ def _clean_layer(raw: dict) -> dict:
         "es": _f(raw.get("es"), 25000.0),
         "alpha_rock": raw.get("alpha_rock"),
         "rqd": raw.get("rqd"),
+        # v3.2.6 Phase 1-e: downdrag designation (per-layer)
+        "compressible": bool(raw.get("compressible", False)),
+        "beta_dnd": raw.get("beta_dnd"),
     }
 
 
@@ -320,6 +323,24 @@ def _compute_all(payload: dict) -> dict:
     pile, loads, options, dia, fcu, fy = build_core_objects(payload)
     geo = calculate_layered_bearing(layers, pile, loads, options)
 
+    # v3.2.6 Phase 1-e: negative skin friction / downdrag (Fellenius) -
+    # DISABLED by default; when OFF nothing is computed (byte-stable).
+    dnd = None
+    N_drag = 0.0
+    if bool(payload.get("settings", {}).get("downdrag_check", False)):
+        _pile_top = abs(pile.cut_off_level - pile.ground_level)
+        dnd = downdrag_fellenius(
+            geo.get("Segments", []), payload.get("layers", []), dia / 1000.0,
+            _pile_top, _pile_top + pile.pile_length,
+            beta_method=bool(payload.get("settings", {}).get("downdrag_beta_method", False)))
+        if dnd.get("active") and dnd.get("Q_drag_kn", 0.0) > 0:
+            N_drag = dnd["Q_drag_kn"]
+            # The settlement terms are linear in the service axial load, so the
+            # engine re-runs with P + Q_drag. The FoS uses the raw load and is
+            # NEVER reduced by the dragload (peer critical rule).
+            geo = calculate_layered_bearing(layers, pile, loads, options,
+                                            extra_axial_kn=N_drag)
+
     reinf = payload.get("reinf", {})
     bar_dia = int(_f(reinf.get("bar_dia"), 16))
     bar_num = int(_f(reinf.get("num_bars"), 6))
@@ -328,7 +349,9 @@ def _compute_all(payload: dict) -> dict:
 
     Ac = math.pi * dia ** 2 / 4.0
     Asc = reinforcement_area(bar_dia, bar_num)
-    fc, fa, conc_ok = concrete_stress_check(Ac, loads.working_vertical, fcu)
+    # v3.2.6 Phase 1-e: the dragload joins the SECTION check (peer "Eq 38"):
+    # working stress uses P + Q_drag when downdrag is active.
+    fc, fa, conc_ok = concrete_stress_check(Ac, loads.working_vertical + N_drag, fcu)
     N_ult = ultimate_axial_capacity(Ac, Asc, fcu, fy)
 
     # Lateral: simplified Reese-Matlock (the app's default method) -> Mmax
@@ -368,7 +391,9 @@ def _compute_all(payload: dict) -> dict:
     #   v3.2.6 Phase 1-b - when the pile is UPLIFT-ONLY (P = 0) with the
     #   uplift upgrades active: the eccentricity of the tension load itself
     #   (M_u,t = 1.5 * T * e) acts on the section.
-    N_comp = options.fos_structural * loads.working_vertical
+    # v3.2.6 Phase 1-e: the N-M compression case carries the dragload too:
+    # N = 1.5 * (P + Q_drag) (factored like the permanent load - conservative).
+    N_comp = options.fos_structural * (loads.working_vertical + N_drag)
     uplift_only = loads.working_tension > 0 and loads.working_vertical == 0
     horiz_tens = loads.working_tension > 0 and loads.horizontal > 0
     if horiz_tens:
@@ -468,13 +493,15 @@ def _compute_all(payload: dict) -> dict:
         "concrete_stress_ok": bool(conc_ok),
         "N_ult_kn": N_ult,
         "N_safe_kn": N_ult / 1.5,
-        "utilization_vs_safe": loads.working_vertical / (N_ult / 1.5) if N_ult > 0 else None,
+        "N_drag_kn": _py(N_drag) if dnd is not None else None,
+        "utilization_vs_safe": (loads.working_vertical + N_drag) / (N_ult / 1.5) if N_ult > 0 else None,
         "Mmax_knm": _py(Mmax),
         "shear": shear,
         "nm_check": nm,
         "crack": crack,
         "as_uplift_req_mm2": as_uplift,
         **({"slender": slender, "M_design_knm": _py(M_design)} if slender is not None else {}),
+        **({"downdrag": dnd} if dnd is not None else {}),
         "uplift_ok": Asc >= as_uplift if as_uplift > 0 else True,
         "stirrup": {"spacing_mm": sp, "limit_mm": sp_limit, "ok": bool(sp_ok)},
         "nm_diagram": {"N": [_py(x) for x in N_pts], "M": [_py(x) for x in M_pts]},
