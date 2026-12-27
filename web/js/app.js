@@ -48,7 +48,8 @@ function badge(pass) {
 /* -------------------------------------------------------- layers table ---- */
 function blankLayer(type = "clay") {
   const base = { name: "Layer", type, top: 0, bottom: 5, gamma: 18, strength: 60,
-                 coef: 0.65, es: 18000, alpha_rock: null, rqd: null };
+                 coef: 0.65, es: 18000, alpha_rock: null, rqd: null,
+                 compressible: false, beta_dnd: null };
   if (type === "sand") Object.assign(base, { gamma: 17, strength: 30, coef: 50, es: 15000 });
   if (type === "rock") Object.assign(base, { gamma: 24, strength: 5, coef: 30, es: 200000, alpha_rock: 0.4, rqd: 0.9 });
   return base;
@@ -70,12 +71,14 @@ function renderLayers() {
       <td>${numCell("gamma", "0.5")}</td><td>${numCell("strength", "0.1")}</td>
       <td>${numCell("coef", "0.05")}</td><td>${numCell("es", "1000")}</td>
       <td>${numCell("alpha_rock", "0.05")}</td><td>${numCell("rqd", "0.05")}</td>
+      <td><input type="checkbox" data-i="${i}" data-k="compressible" title="Compressible layer for the downdrag (Fellenius) check" ${lyr.compressible ? "checked" : ""}></td>
       <td><button class="del" type="button" data-del="${i}" title="Remove layer">×</button></td>`;
     body.appendChild(tr);
   });
   body.querySelectorAll("input, select").forEach(el => {
     el.addEventListener("change", () => {
       const i = +el.dataset.i, k = el.dataset.k;
+      if (el.type === "checkbox") { layers[i][k] = el.checked; scheduleStudyRefresh(); return; }
       let v = el.value;
       if (k !== "name") v = v === "" ? null : parseFloat(v);
       layers[i][k] = k === "name" ? el.value : v;
@@ -92,13 +95,26 @@ function collectPayload() {
   return {
     project: { name: txt("proj-name"), job_number: txt("proj-job") },
     geometry: { dia: num("geo-dia"), length: num("geo-length"), cut_off: num("geo-cutoff"),
-                ground: num("geo-ground"), gwt: num("geo-gwt"), cover: num("geo-cover") },
+                ground: num("geo-ground"), gwt: num("geo-gwt"), cover: num("geo-cover"),
+                exposed_length_m: num("geo-exposed"), scour_depth_m: num("geo-scour") },
     loads: { vertical: num("load-vertical"), tension: num("load-tension"), horizontal: num("load-horizontal") },
     reinf: { bar_dia: num("reinf-bar-dia"), num_bars: num("reinf-num"),
-             stirrup_dia: num("reinf-stirrup-dia"), stirrup_sp: num("reinf-stirrup-sp") },
+             stirrup_dia: num("reinf-stirrup-dia"), stirrup_sp: num("reinf-stirrup-sp"),
+             fyv: $("reinf-fyv").value ? parseFloat($("reinf-fyv").value) : null },
     settings: { fcu: num("conc-fcu"), fy: num("conc-fy"), fos_geotech: num("set-fos"),
                 nh: num("set-nh"), rho_min: num("set-rho"), socket_mode: $("set-socket").checked,
                 gulf_lateral: $("set-gulf").checked,
+                head_type: $("set-head").value,
+                uplift_upgrades: $("set-uplift").checked,
+                gamma_concrete: num("set-gamma-c"),
+                xi_sand: num("set-xi-sand"),
+                xi_clay: num("set-xi-clay"),
+                tau_cone: num("set-tau-cone"),
+                slenderness_check: $("set-slender").checked,
+                downdrag_check: $("set-downdrag").checked,
+                downdrag_beta_method: $("set-downdrag-beta").checked,
+                d_agg_mm: num("set-d-agg"),
+                crack_limit_mm: num("set-crack-limit"),
                 quc_unit: $("set-quc-unit").value, quc_toe: num("set-quc-toe"),
                 rock_method: $("set-rock-method").value },
     layers: layers.map(l => ({ ...l })),
@@ -110,6 +126,7 @@ function applyPayload(p) {
   $("proj-job").value = p.project?.job_number ?? "";
   const g = p.geometry || {};
   $("geo-dia").value = g.dia ?? 600; $("geo-length").value = g.length ?? 8;
+  $("geo-exposed").value = g.exposed_length_m ?? 0; $("geo-scour").value = g.scour_depth_m ?? 0;
   $("geo-cutoff").value = g.cut_off ?? 0; $("geo-ground").value = g.ground ?? 0;
   $("geo-gwt").value = g.gwt ?? -1.9; $("geo-cover").value = g.cover ?? 75;
   const ld = p.loads || {};
@@ -118,10 +135,22 @@ function applyPayload(p) {
   const r = p.reinf || {};
   $("reinf-bar-dia").value = r.bar_dia ?? 16; $("reinf-num").value = r.num_bars ?? 10;
   $("reinf-stirrup-dia").value = r.stirrup_dia ?? 8; $("reinf-stirrup-sp").value = r.stirrup_sp ?? 150;
+  $("reinf-fyv").value = r.fyv ?? "";
   const s = p.settings || {};
   $("set-fos").value = s.fos_geotech ?? 2.5; $("set-nh").value = s.nh ?? 5;
   $("set-rho").value = s.rho_min ?? 0.4; $("set-socket").checked = !!s.socket_mode;
   $("set-gulf").checked = !!s.gulf_lateral;
+  $("set-head").value = s.head_type ?? "fixed";
+  $("set-uplift").checked = !!s.uplift_upgrades;
+  $("set-gamma-c").value = s.gamma_concrete ?? 24;
+  $("set-xi-sand").value = s.xi_sand ?? 0.75;
+  $("set-xi-clay").value = s.xi_clay ?? 1.0;
+  $("set-tau-cone").value = s.tau_cone ?? 0;
+  $("set-slender").checked = s.slenderness_check ?? false;
+  $("set-downdrag").checked = s.downdrag_check ?? false;
+  $("set-downdrag-beta").checked = s.downdrag_beta_method ?? false;
+  $("set-d-agg").value = s.d_agg_mm ?? 20;
+  $("set-crack-limit").value = String(s.crack_limit_mm ?? 0.30);
   $("set-quc-unit").value = s.quc_unit ?? "MPa"; $("set-quc-toe").value = s.quc_toe ?? 0;
   $("set-rock-method").value = s.rock_method ?? "min_all";
   layers = (p.layers || []).map(l => ({ ...l }));
@@ -131,15 +160,22 @@ function applyPayload(p) {
 /* ------------------------------------------------- sample / import / export ---- */
 const SAMPLE = {
   project: { name: "Excel Reference - Pile 600x8m", job_number: "J-2026-001" },
-  geometry: { dia: 600, length: 8.0, cut_off: 0, ground: 0, gwt: -1.9, cover: 75 },
+  geometry: { dia: 600, length: 8.0, cut_off: 0, ground: 0, gwt: -1.9, cover: 75,
+              exposed_length_m: 0, scour_depth_m: 0 },
   loads: { vertical: 1800, tension: 294, horizontal: 0 },
-  reinf: { bar_dia: 16, num_bars: 10, stirrup_dia: 8, stirrup_sp: 150 },
+  reinf: { bar_dia: 16, num_bars: 10, stirrup_dia: 8, stirrup_sp: 150, fyv: null },
   settings: { fcu: 40, fy: 460, fos_geotech: 2.5, nh: 5, rho_min: 0.4, socket_mode: true, gulf_lateral: false,
+              head_type: "fixed",
+              uplift_upgrades: false, gamma_concrete: 24, xi_sand: 0.75, xi_clay: 1.0, tau_cone: 0,
+              slenderness_check: false,
+              downdrag_check: false, downdrag_beta_method: false,
+              d_agg_mm: 20,
+              crack_limit_mm: 0.30,
               quc_unit: "MPa", quc_toe: 1.59, rock_method: "min_all" },
   layers: [
-    { name: "Sandy Fill", type: "sand", top: 0, bottom: 2, gamma: 17, strength: 28, coef: 50, es: 15000, alpha_rock: null, rqd: null },
-    { name: "Firm Clay", type: "clay", top: 2, bottom: 5.2, gamma: 18, strength: 60, coef: 0.65, es: 18000, alpha_rock: null, rqd: null },
-    { name: "Weak Rock (Socket)", type: "rock", top: 5.2, bottom: 12, gamma: 24, strength: 1.5, coef: 30, es: 200000, alpha_rock: 0.4, rqd: 0.9 },
+    { name: "Sandy Fill", type: "sand", top: 0, bottom: 2, gamma: 17, strength: 28, coef: 50, es: 15000, alpha_rock: null, rqd: null, compressible: false, beta_dnd: null },
+    { name: "Firm Clay", type: "clay", top: 2, bottom: 5.2, gamma: 18, strength: 60, coef: 0.65, es: 18000, alpha_rock: null, rqd: null, compressible: false, beta_dnd: null },
+    { name: "Weak Rock (Socket)", type: "rock", top: 5.2, bottom: 12, gamma: 24, strength: 1.5, coef: 30, es: 200000, alpha_rock: 0.4, rqd: 0.9, compressible: false, beta_dnd: null },
   ],
 };
 
@@ -148,20 +184,29 @@ function exportProject() {
   const doc = {
     project: { name: p.project.name, job_no: p.project.job_number, owner: "", consultant: "", contractor: "" },
     geometry: { dia: p.geometry.dia, length: p.geometry.length, cut_off: p.geometry.cut_off,
-                ground_lvl: p.geometry.ground, gwt: p.geometry.gwt },
+                ground_lvl: p.geometry.ground, gwt: p.geometry.gwt,
+                exposed_length_m: p.geometry.exposed_length_m, scour_depth_m: p.geometry.scour_depth_m },
     loads: { p_vertical: p.loads.vertical, p_tension: p.loads.tension, p_horizontal: p.loads.horizontal,
              allowable_deflection: 25, fcu: p.settings.fcu, fy: p.settings.fy },
     reinf: { bar_dia: p.reinf.bar_dia, bar_num: p.reinf.num_bars,
-             stirrup_dia: p.reinf.stirrup_dia, stirrup_sp: p.reinf.stirrup_sp },
+             stirrup_dia: p.reinf.stirrup_dia, stirrup_sp: p.reinf.stirrup_sp,
+             fyv: p.reinf.fyv ?? null },
     settings: { socket_mode: p.settings.socket_mode, fos_geotech: p.settings.fos_geotech,
-                gulf_lateral: p.settings.gulf_lateral,
+                gulf_lateral: p.settings.gulf_lateral, head_type: p.settings.head_type,
+                uplift_upgrades: p.settings.uplift_upgrades, gamma_concrete: p.settings.gamma_concrete,
+                xi_sand: p.settings.xi_sand, xi_clay: p.settings.xi_clay, tau_cone: p.settings.tau_cone,
+                slenderness_check: p.settings.slenderness_check,
+                downdrag_check: p.settings.downdrag_check, downdrag_beta_method: p.settings.downdrag_beta_method,
+                d_agg_mm: p.settings.d_agg_mm ?? 20,
+                crack_limit_mm: p.settings.crack_limit_mm,
                 nh: p.settings.nh, rho_min: p.settings.rho_min, quc_unit: p.settings.quc_unit,
                 rock_method_ui: METHOD_TO_FILE[p.settings.rock_method] || "Comparative - minimum of all (Excel)",
                 quc_toe: p.settings.quc_toe, force_unit: "طن (t)" },
     layers: p.layers.map(l => ({ Name: l.name, Type: TYPE_TO_FILE[l.type] || "رمل",
       "Top Depth": l.top, "Bottom Depth": l.bottom, Gamma: l.gamma,
       "Phi/Cu/quc": l.strength, "Nq/Alpha/Nc": l.coef, Es: l.es,
-      alpha_rock: l.alpha_rock, RQD: l.rqd })),
+      alpha_rock: l.alpha_rock, RQD: l.rqd,
+      compressible: !!l.compressible, beta_dnd: l.beta_dnd ?? null })),
   };
   const blob = new Blob([JSON.stringify(doc, null, 2)], { type: "application/json" });
   const a = document.createElement("a");
@@ -179,19 +224,29 @@ function importProject(file) {
       applyPayload({
         project: { name: d.project?.name, job_number: d.project?.job_no },
         geometry: { dia: d.geometry?.dia, length: d.geometry?.length, cut_off: d.geometry?.cut_off,
-                    ground: d.geometry?.ground_lvl, gwt: d.geometry?.gwt, cover: 75 },
+                    ground: d.geometry?.ground_lvl, gwt: d.geometry?.gwt, cover: 75,
+                    exposed_length_m: d.geometry?.exposed_length_m, scour_depth_m: d.geometry?.scour_depth_m },
         loads: { vertical: d.loads?.p_vertical, tension: d.loads?.p_tension, horizontal: d.loads?.p_horizontal },
         reinf: { bar_dia: d.reinf?.bar_dia, num_bars: d.reinf?.bar_num,
-                 stirrup_dia: d.reinf?.stirrup_dia, stirrup_sp: d.reinf?.stirrup_sp },
+                 stirrup_dia: d.reinf?.stirrup_dia, stirrup_sp: d.reinf?.stirrup_sp,
+                 fyv: d.reinf?.fyv ?? null },
         settings: { fcu: d.loads?.fcu, fy: d.loads?.fy, fos_geotech: d.settings?.fos_geotech,
                     nh: d.settings?.nh, rho_min: d.settings?.rho_min, socket_mode: d.settings?.socket_mode,
-                    gulf_lateral: d.settings?.gulf_lateral,
+                    gulf_lateral: d.settings?.gulf_lateral, head_type: d.settings?.head_type,
+                    uplift_upgrades: d.settings?.uplift_upgrades, gamma_concrete: d.settings?.gamma_concrete,
+                    xi_sand: d.settings?.xi_sand, xi_clay: d.settings?.xi_clay, tau_cone: d.settings?.tau_cone,
+                    slenderness_check: d.settings?.slenderness_check,
+                    downdrag_check: d.settings?.downdrag_check,
+                    downdrag_beta_method: d.settings?.downdrag_beta_method,
+                    d_agg_mm: d.settings?.d_agg_mm ?? 20,
+                    crack_limit_mm: d.settings?.crack_limit_mm,
                     quc_unit: d.settings?.quc_unit, quc_toe: d.settings?.quc_toe,
                     rock_method: METHOD_FROM_FILE[d.settings?.rock_method_ui] || "min_all" },
         layers: (d.layers || []).map(l => ({ name: l.Name, type: TYPE_FROM_FILE[l.Type] || "sand",
           top: l["Top Depth"], bottom: l["Bottom Depth"], gamma: l.Gamma,
           strength: l["Phi/Cu/quc"], coef: l["Nq/Alpha/Nc"], es: l.Es,
-          alpha_rock: l.alpha_rock ?? null, rqd: l.RQD ?? null })),
+          alpha_rock: l.alpha_rock ?? null, rqd: l.RQD ?? null,
+          compressible: !!l.compressible, beta_dnd: l.beta_dnd ?? null })),
       });
       setStatusNote("Project imported: " + (d.project?.name || file.name));
     } catch (err) {

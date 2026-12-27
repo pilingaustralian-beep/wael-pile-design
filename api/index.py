@@ -30,10 +30,12 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from inputs import SoilLayer, PileGeometry, Loads, DesignOptions, SoilType, RockMethod
-from geotechnical_pro import calculate_layered_bearing
+from inputs import (SoilLayer, PileGeometry, Loads, DesignOptions, SoilType,
+                    RockMethod, PileHeadType)
+from geotechnical_pro import calculate_layered_bearing, downdrag_fellenius
 from structural import (
     concrete_stress_check,
+    en1536_clear_spacing_check,
     get_concrete_modulus,
     reinforcement_area,
     ultimate_axial_capacity,
@@ -43,11 +45,13 @@ from structural import (
     generate_interaction_diagram,
     shear_check,
     nm_design_check,
+    crack_width_check,
+    slenderness_buckling_check,
 )
 from reese_matlock import moment_and_distribution, head_moment_coef
 
 ENGINE_VERSION = "v2.7"
-WEB_VERSION = "v3.2.5"
+WEB_VERSION = "v3.2.6"
 KN_PER_TON = 9.80665
 
 # ---- translations of engine-emitted strings (engine internals stay untouched) ----
@@ -109,6 +113,9 @@ def _clean_layer(raw: dict) -> dict:
         "es": _f(raw.get("es"), 25000.0),
         "alpha_rock": raw.get("alpha_rock"),
         "rqd": raw.get("rqd"),
+        # v3.2.6 Phase 1-e: downdrag designation (per-layer)
+        "compressible": bool(raw.get("compressible", False)),
+        "beta_dnd": raw.get("beta_dnd"),
     }
 
 
@@ -274,6 +281,13 @@ def build_core_objects(payload: dict):
     if toe_raw > 0:
         quc_toe_override = _ucs_to_internal(toe_raw, s.get("quc_unit", "MPa"))
 
+    # v3.2.6 (Phase 1-a): the pile-head condition is now selectable in the web
+    # UI ("fixed" default keeps v3.2.5 behavior; "free" enables the FD-verified
+    # Reese & Matlock free-head tables). Unknown values fall back to FIXED.
+    head_type = (PileHeadType.FREE
+                 if str(s.get("head_type", "fixed")).lower() == "free"
+                 else PileHeadType.FIXED)
+
     options = DesignOptions(
         fcu=fcu,
         fy=fy,
@@ -282,6 +296,13 @@ def build_core_objects(payload: dict):
         nh=_f(s.get("nh"), 5.0),
         quc_toe_override=quc_toe_override,
         gulf_lateral=bool(s.get("gulf_lateral", False)),
+        # v3.2.6 Phase 1-b uplift upgrades (master switch default OFF = v3.2.5)
+        uplift_upgrades=bool(s.get("uplift_upgrades", False)),
+        xi_sand=max(0.0, min(1.0, _f(s.get("xi_sand"), 0.75))),
+        xi_clay=max(0.0, min(1.0, _f(s.get("xi_clay"), 1.0))),
+        tau_cone=max(0.0, _f(s.get("tau_cone"), 0.0)),
+        gamma_concrete=max(1.0, _f(s.get("gamma_concrete"), 24.0)),
+        head_type=head_type,
     )
     return pile, loads, options, dia, fcu, fy
 
@@ -303,6 +324,24 @@ def _compute_all(payload: dict) -> dict:
     pile, loads, options, dia, fcu, fy = build_core_objects(payload)
     geo = calculate_layered_bearing(layers, pile, loads, options)
 
+    # v3.2.6 Phase 1-e: negative skin friction / downdrag (Fellenius) -
+    # DISABLED by default; when OFF nothing is computed (byte-stable).
+    dnd = None
+    N_drag = 0.0
+    if bool(payload.get("settings", {}).get("downdrag_check", False)):
+        _pile_top = abs(pile.cut_off_level - pile.ground_level)
+        dnd = downdrag_fellenius(
+            geo.get("Segments", []), payload.get("layers", []), dia / 1000.0,
+            _pile_top, _pile_top + pile.pile_length,
+            beta_method=bool(payload.get("settings", {}).get("downdrag_beta_method", False)))
+        if dnd.get("active") and dnd.get("Q_drag_kn", 0.0) > 0:
+            N_drag = dnd["Q_drag_kn"]
+            # The settlement terms are linear in the service axial load, so the
+            # engine re-runs with P + Q_drag. The FoS uses the raw load and is
+            # NEVER reduced by the dragload (peer critical rule).
+            geo = calculate_layered_bearing(layers, pile, loads, options,
+                                            extra_axial_kn=N_drag)
+
     reinf = payload.get("reinf", {})
     bar_dia = int(_f(reinf.get("bar_dia"), 16))
     bar_num = int(_f(reinf.get("num_bars"), 6))
@@ -311,7 +350,9 @@ def _compute_all(payload: dict) -> dict:
 
     Ac = math.pi * dia ** 2 / 4.0
     Asc = reinforcement_area(bar_dia, bar_num)
-    fc, fa, conc_ok = concrete_stress_check(Ac, loads.working_vertical, fcu)
+    # v3.2.6 Phase 1-e: the dragload joins the SECTION check (peer "Eq 38"):
+    # working stress uses P + Q_drag when downdrag is active.
+    fc, fa, conc_ok = concrete_stress_check(Ac, loads.working_vertical + N_drag, fcu)
     N_ult = ultimate_axial_capacity(Ac, Asc, fcu, fy)
 
     # Lateral: simplified Reese-Matlock (the app's default method) -> Mmax
@@ -341,20 +382,103 @@ def _compute_all(payload: dict) -> dict:
     # v3.2.4: activated BS 8110 Table 3.8 shear check (factored shear from the
     # service lateral distribution; V_max is at the head where Fs(0) = 1.0).
     v_service = max((abs(row[3]) for row in lateral.get("curve", [])), default=0.0)
+    # v3.2.6 Phase 1-w: independent link yield f_yv (default = f_y preserves
+    # v3.2.5) and the always-on EN 1536 clear-spacing check.
+    _fyv_raw = reinf.get("fyv")
+    fyv = float(_fyv_raw) if _fyv_raw not in (None, "", 0, "0") else fy
+    d_agg = _f(payload.get("settings", {}).get("d_agg_mm"), 20.0)
+    spacing_en = en1536_clear_spacing_check(dia, pile.cover, stirrup_dia, bar_dia,
+                                            bar_num, d_agg)
     shear = shear_check(dia, Ac, Asc, v_service, fcu, fos_load=options.fos_structural,
-                        stirrup_dia_mm=stirrup_dia, stirrup_legs=2, stirrup_sp_mm=stirrup_sp, fyv=fy)
+                        stirrup_dia_mm=stirrup_dia, stirrup_legs=2, stirrup_sp_mm=stirrup_sp, fyv=fyv)
 
     # v3.2.4: formal ULS combined check on the N-M envelope.
     #   Compression: (M_u, 1.5P) - M_u is already the factored design envelope.
     #   Tension: only when a REAL horizontal load H is entered with uplift
-    #   (the accidental 3%P / P-e allowances belong to the bearing case).
-    N_comp = options.fos_structural * loads.working_vertical
-    Mu_tens = options.fos_structural * head_moment_coef(options) * loads.horizontal * T_val \
-        if (loads.working_tension > 0 and loads.horizontal > 0) else 0.0
-    N_tens = -options.fos_structural * loads.working_tension \
-        if (loads.working_tension > 0 and loads.horizontal > 0) else None
+    #   (the accidental 3%P / P-e allowances belong to the bearing case), or -
+    #   v3.2.6 Phase 1-b - when the pile is UPLIFT-ONLY (P = 0) with the
+    #   uplift upgrades active: the eccentricity of the tension load itself
+    #   (M_u,t = 1.5 * T * e) acts on the section.
+    # v3.2.6 Phase 1-e: the N-M compression case carries the dragload too:
+    # N = 1.5 * (P + Q_drag) (factored like the permanent load - conservative).
+    N_comp = options.fos_structural * (loads.working_vertical + N_drag)
+    uplift_only = loads.working_tension > 0 and loads.working_vertical == 0
+    horiz_tens = loads.working_tension > 0 and loads.horizontal > 0
+    if horiz_tens:
+        Mu_tens = options.fos_structural * head_moment_coef(options) * loads.horizontal * T_val
+        N_tens = -options.fos_structural * loads.working_tension
+    elif options.uplift_upgrades and uplift_only:
+        Mu_tens = options.fos_structural * loads.working_tension * options.out_of_position
+        N_tens = -options.fos_structural * loads.working_tension
+    else:
+        Mu_tens, N_tens = 0.0, None
+    # v3.2.6 Phase 1-d: slenderness & buckling of the free-standing portion
+    # (peer-approved scope; DISABLED by default - when OFF nothing is computed
+    # and v3.2.5 results are byte-stable). The additional moment M_add joins
+    # the ULS N-M check below (NOT the service crack check).
+    slender = None
+    M_design = Mmax
+    if bool(payload.get("settings", {}).get("slenderness_check", False)):
+        g_geom = payload.get("geometry", {})
+        L_exp = max(0.0, _f(g_geom.get("exposed_length_m"), 0.0))
+        L_sc = max(0.0, _f(g_geom.get("scour_depth_m"), 0.0))
+        # very soft top clay (C_u < 15 kPa) triggers the check (peer scope)
+        soft_m = 0.0
+        for rl in payload.get("layers", []):
+            if str(rl.get("type", "")).lower() == "clay" and _f(rl.get("strength"), 0.0) < 15.0:
+                soft_m += max(0.0, _f(rl.get("bottom"), 0.0) - _f(rl.get("top"), 0.0))
+        # peer-corrected (1-d): the Davisson modulus comes from the FIRST
+        # GOVERNING LAYER BELOW the free region (ground surface / scour line)
+        # - the soil that actually resists the lateral buckling movement of
+        # the free-standing length. The deep toe layer does NOT fix it (soft
+        # clay over deep rock must not be treated as fixed near the surface).
+        L_free_tmp = L_exp + L_sc
+        gov_layer = None
+        for rl in payload.get("layers", []):
+            if _f(rl.get("top"), 0.0) <= L_free_tmp < _f(rl.get("bottom"), 0.0):
+                gov_layer = rl
+                break
+        if gov_layer is None and payload.get("layers"):
+            for rl in payload.get("layers", []):
+                if L_free_tmp < _f(rl.get("bottom"), 0.0):
+                    gov_layer = rl
+                    break
+        if gov_layer is None and payload.get("layers"):
+            gov_layer = payload["layers"][-1]
+        soil_gov = str(gov_layer.get("type", "clay")).lower() if gov_layer else "clay"
+        es_gov = _f(gov_layer.get("es"), 0.0) if gov_layer else 0.0
+        # balance point of the N-M envelope (N at max M) for K_red; the
+        # 0.25*fcu*Ac fallback is the peer-approved alternative
+        try:
+            N_bal = N_pts[M_pts.index(max(M_pts))] if M_pts else 0.0
+        except (ValueError, IndexError):
+            N_bal = 0.0
+        if N_bal <= 0:
+            N_bal = 0.25 * fcu * Ac / 1000.0
+        slender = slenderness_buckling_check(
+            dia / 1000.0, options.E_concrete, options.nh, es_gov, soil_gov,
+            L_exp, L_sc, soft_m, max(dia / 1000.0, pile.pile_length - L_exp - L_sc),
+            braced=(options.head_type == PileHeadType.FIXED),
+            fcu=fcu, fy=fy, Ac_mm2=Ac, Asc_mm2=Asc, N_uls_kN=N_comp, N_bal_kN=N_bal,
+            enabled=True,
+        )
+        if slender is not None and slender.get("M_add_knm", 0.0) > 0:
+            M_design = Mmax + slender["M_add_knm"]
+
     nm = nm_design_check([_py(x) for x in N_pts], [_py(x) for x in M_pts],
-                         Mmax, N_comp, N_ult, Mu_tens_kNm=Mu_tens, N_tens_kN=N_tens)
+                         M_design, N_comp, N_ult, Mu_tens_kNm=Mu_tens, N_tens_kN=N_tens)
+
+    # v3.2.6 Phase 1-c: BS 8110-2:1985 cl. 3.8.3 crack width - SERVICE loads
+    # only (M_service = M_u/1.5; the factored moment never enters Eq 12/13).
+    # A standalone uplift pile (P = 0 with T > 0) is direct-tension dominant:
+    # the function returns the literal BS warning instead of a number.
+    crack = crack_width_check(
+        dia, pile.cover, stirrup_dia, bar_dia, bar_num, fcu, fy,
+        M_service_kNm=Mmax / options.fos_structural,
+        N_service_kN=loads.working_vertical,
+        tension_load_kN=loads.working_tension,
+        crack_limit_mm=_f(payload.get("settings", {}).get("crack_limit_mm"), 0.30),
+    )
 
     # Reinforcement verdict: code-minimum ratio (user-editable baseline) +
     # the RIGOROUS factored N-M verification. The lever-based moment estimate
@@ -377,11 +501,16 @@ def _compute_all(payload: dict) -> dict:
         "concrete_stress_ok": bool(conc_ok),
         "N_ult_kn": N_ult,
         "N_safe_kn": N_ult / 1.5,
-        "utilization_vs_safe": loads.working_vertical / (N_ult / 1.5) if N_ult > 0 else None,
+        "N_drag_kn": _py(N_drag) if dnd is not None else None,
+        "utilization_vs_safe": (loads.working_vertical + N_drag) / (N_ult / 1.5) if N_ult > 0 else None,
         "Mmax_knm": _py(Mmax),
         "shear": shear,
+        "spacing_en1536": spacing_en,
         "nm_check": nm,
+        "crack": crack,
         "as_uplift_req_mm2": as_uplift,
+        **({"slender": slender, "M_design_knm": _py(M_design)} if slender is not None else {}),
+        **({"downdrag": dnd} if dnd is not None else {}),
         "uplift_ok": Asc >= as_uplift if as_uplift > 0 else True,
         "stirrup": {"spacing_mm": sp, "limit_mm": sp_limit, "ok": bool(sp_ok)},
         "nm_diagram": {"N": [_py(x) for x in N_pts], "M": [_py(x) for x in M_pts]},
@@ -392,7 +521,7 @@ def _compute_all(payload: dict) -> dict:
         "layers_clean": [_clean_layer(raw) for raw in payload.get("layers", [])],
         "ignored_flags": [bool(l.ignore_skin_friction) for l in layers],
         "pile": pile, "loads": loads, "options": options,
-        "dia": dia, "fcu": fcu, "fy": fy,
+        "dia": dia, "fcu": fcu, "fy": fy, "fyv": fyv,
         "bar_dia": bar_dia, "bar_num": bar_num,
         "stirrup_dia": stirrup_dia, "stirrup_sp": stirrup_sp,
         "socket_mode": bool(payload.get("settings", {}).get("socket_mode", True)),
@@ -424,6 +553,7 @@ def action_calculate(payload: dict):
             "FoS_required": fos_req,
             "FoS_pass": geo["FoS"] >= fos_req,
             "FoS_tension": geo["FoS_tension"],
+            "FoS_tension_soil": geo.get("FoS_tension_soil"),
             "required_tension_fos": c["required_tension_fos"],
             "settlement_mm": geo["Settlement"],
             "settlement_s1": geo["Settlement_s1"],
@@ -435,6 +565,7 @@ def action_calculate(payload: dict):
             "Es_tip": geo["Es_tip"],
             "segments": _translate_segments(geo["Segments"]),
             "toe_note": c["toe_note"],
+            "uplift_detail": geo.get("uplift_detail"),
         },
         "structural": structural,
         "lateral": lateral,

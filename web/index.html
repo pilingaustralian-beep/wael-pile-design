@@ -50,6 +50,8 @@
         <label>Ground level (m)<input id="geo-ground" type="number" step="0.1" value="0.0"></label>
         <label>Water table (m)<input id="geo-gwt" type="number" step="0.1" value="-1.9"></label>
         <label>Cover (mm)<input id="geo-cover" type="number" step="5" min="30" value="75"></label>
+        <label>Exposed length above ground (m)<input id="geo-exposed" type="number" step="0.1" min="0" value="0.0"></label>
+        <label>Scour depth (m)<input id="geo-scour" type="number" step="0.1" min="0" value="0.0"></label>
       </div>
       <p class="hint">Levels relative to datum. Depths in the soil profile are measured downward from ground surface.</p>
     </section>
@@ -72,6 +74,14 @@
         <label>Number of bars<input id="reinf-num" type="number" step="1" min="4" value="10"></label>
         <label>Stirrup Ø (mm)<input id="reinf-stirrup-dia" type="number" step="1" min="6" value="8"></label>
         <label>Stirrup spacing (mm)<input id="reinf-stirrup-sp" type="number" step="10" min="50" value="150"></label>
+        <label>Link yield f<sub>yv</sub>
+          <select id="reinf-fyv">
+            <option value="" selected>= f<sub>y</sub> (main steel)</option>
+            <option value="250">250 MPa — R (mild)</option>
+            <option value="460">460 MPa — T</option>
+            <option value="500">500 MPa — B500B</option>
+          </select></label>
+        <label>d<sub>agg</sub> (mm, EN 1536 spacing)<input id="set-d-agg" type="number" step="5" min="5" value="20"></label>
       </div>
     </section>
 
@@ -105,13 +115,54 @@
             <option value="adhesion">Simple Adhesion (α × UCS)</option>
           </select>
         </label>
+        <label class="span2">Pile head condition (lateral analysis)
+          <select id="set-head">
+            <option value="fixed" selected>Fixed head (restrained by pile cap / tie beams)</option>
+            <option value="free">Free head (single standalone pile)</option>
+          </select>
+        </label>
         <label class="check"><input id="set-socket" type="checkbox" checked> Socket analysis mode (ignore skin friction above rock)</label>
         <label class="check"><input id="set-gulf" type="checkbox"> Gulf practice lateral moment (add P/75 out-of-plumb to H)</label>
+        <label class="check"><input id="set-uplift" type="checkbox"> Uplift upgrades (Phase 1-b): ξ reduction, breakout cone, K<sub>r</sub>, 0.9·W′, T·e</label>
+        <label class="check"><input id="set-slender" type="checkbox"> Slenderness &amp; buckling of the free-standing pile (Phase 1-d, BS 8110-1 cl. 3.8)</label>
+        <label class="check"><input id="set-downdrag" type="checkbox"> Negative skin friction / downdrag (Phase 1-e, Fellenius)</label>
+        <label class="check"><input id="set-downdrag-beta" type="checkbox"> Downdrag by β·σ′<sub>v</sub> method (β defaults: clay 0.25 / silt 0.30 / sand·fill 0.40 — sound rock is not normally compressible; if marked, it takes 0.30 as the silt-equivalent; per-layer <code>beta_dnd</code> override via JSON import)</label>
+        <p class="hint">Phase 1-d note: when the embedded length below the free region is shorter than 4T (or 4R), the check jumps conservatively to L<sub>s</sub> = full embedded length (rigid short-pile class, peer-approved).</p>
+        <label>γ<sub>c</sub> for W′ (kN/m³)<input id="set-gamma-c" type="number" step="0.5" min="20" max="26" value="24"></label>
+        <label>ξ sand (0.7–0.8)<input id="set-xi-sand" type="number" step="0.05" min="0.5" max="1" value="0.75"></label>
+        <label>ξ clay (default 1.0)<input id="set-xi-clay" type="number" step="0.05" min="0.5" max="1" value="1.0"></label>
+        <label>τ cone (kPa, 0 = cracked rock)<input id="set-tau-cone" type="number" step="5" min="0" value="0"></label>
+        <label>Crack width limit (report §4.6)
+          <select id="set-crack-limit">
+            <option value="0.30" selected>0.30 mm — BS 8110 general</option>
+            <option value="0.20">0.20 mm — BS 8007 (water-retaining)</option>
+            <option value="0.10">0.10 mm — severe exposure</option>
+          </select>
+        </label>
       </div>
       <p class="hint">Gulf practice option: some municipal specifications require the P/75 out-of-plumb lateral component
       on top of the assumed 3%·P. It raises the design moment (e.g. reference case 356 → 425 kN·m) and may require a
       larger section — off by default.</p>
       <p class="hint">Toe UCS 0 = use the rock layer's own UCS at the base (leave 0 unless the borehole gives a separate toe value).</p>
+      <p class="hint">Free head (v3.2.6) uses the FD-verified Reese &amp; Matlock (1956) free-head solution: the head
+      rotates, the service deflection grows (eccentricity acts unhindered) and the moment peak sits near z/T ≈ 1.0 —
+      for isolated piles without a stiff cap. Default fixed reproduces v3.2.5 exactly.</p>
+      <p class="hint">Uplift upgrades (Phase 1-b, default OFF = v3.2.5): tension skin reduction ξ (sand 0.75),
+      Tomlinson (1994) rock breakout cone θ = 30° with τ = 0 in cracked rock and the submerged overburden column,
+      Kulhawy &amp; Carter (1992b) K<sub>r</sub> = (E<sub>c</sub>/E<sub>m</sub>)·(D<sub>s</sub>/L<sub>s</sub>)²
+      (≥ 4 → ×1.0, else ×0.7), allowable uplift Q<sub>all,t</sub> = Q<sub>u,t</sub>/FoS + 0.9·W′, and the eccentricity
+      T·e for uplift-only piles. The cone applies to a single pile — re-assess overlapping cones in groups.</p>
+      <p class="hint">Crack width (Phase 1-c, BS 8110-2:1985 cl. 3.8.3) runs on SERVICE loads only
+      (M<sub>u</sub>/1.5): cracked elastic NA of the circular section, a<sub>cr</sub> between adjacent bars,
+      A<sub>s</sub> = tension bars below the NA, b<sub>t</sub> chord at their CG, a′ = h = D, f<sub>s</sub> ≤ 0.8·f<sub>y</sub>.
+      α<sub>e</sub> = E<sub>s</sub>/(0.5·E<sub>c</sub>) ≈ 14.3 (long-term creep). Standalone uplift piles are
+      direct-tension dominant — the clause warning is printed instead of a number.</p>
+      <p class="hint">Slenderness (Phase 1-d, default OFF): activates only with an exposed length, scour, or very soft
+      top clay (C<sub>u</sub> &lt; 15 kPa). Davisson &amp; Robinson (1965) equivalent fixity L<sub>s</sub> = 1.8·T
+      (sand, linear n<sub>h</sub>) or 1.4·R (clay/rock, Vesic k<sub>h</sub>) in the bearing stratum;
+      l<sub>e</sub> = K·(L<sub>free</sub> + L<sub>s</sub>) with K = 2.0 free / 1.2 braced; short if
+      l<sub>e</sub>/D &lt; 15 (braced) / 10 (unbraced); hard cap 60·D; slender piles get the additional moment
+      M<sub>add</sub> = N·β<sub>a</sub>·K<sub>red</sub>·D added to the ULS N–M check only.</p>
       <p class="hint">ρ<sub>min</sub> = the BS 8110-1:1997 cl. 3.12.5.3 <b>code minimum</b> (0.4% of gross area for
       columns). The engine also computes the steel <b>required for the design moment</b> (which includes the accidental
       out-of-position allowances — see the report §4.2) and uses the larger of the two; for the sample pile this gives
@@ -168,7 +219,7 @@
             <tr>
               <th>Name</th><th>Type</th><th>Top&nbsp;(m)</th><th>Bot&nbsp;(m)</th>
               <th>γ&nbsp;(kN/m³)</th><th>φ°&nbsp;/&nbsp;Cu&nbsp;/&nbsp;UCS</th><th>Nq&nbsp;/&nbsp;α&nbsp;/&nbsp;Nc</th>
-              <th>Es&nbsp;(kPa)</th><th>α&nbsp;rock</th><th>RQD</th><th></th>
+              <th>Es&nbsp;(kPa)</th><th>α&nbsp;rock</th><th>RQD</th><th title="Mark as compressible for the downdrag (Fellenius) check">Compr.</th><th></th>
             </tr>
           </thead>
           <tbody id="layers-body"></tbody>

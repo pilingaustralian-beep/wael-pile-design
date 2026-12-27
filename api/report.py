@@ -52,6 +52,7 @@ def build_report(c, payload, study=None):
     dia, fcu, fy = c["dia"], c["fcu"], c["fy"]
     bar_dia, bar_num = c["bar_dia"], c["bar_num"]
     stirrup_dia, stirrup_sp = c["stirrup_dia"], c["stirrup_sp"]
+    fyv = c.get("fyv", fy)
     set_ = payload.get("settings", {})
     proj = payload.get("project", {})
     from datetime import date
@@ -107,7 +108,8 @@ def build_report(c, payload, study=None):
              f"{'ignored' if c['socket_mode'] else 'included'} (in socket mode only the rock socket contributes shaft resistance). "
              f"Rock socket friction method: <b>{method_name}</b>. Lateral analysis: simplified Reese–Matlock, "
              f"n<sub>h</sub> = {_f(options.nh, 1)} MN/m³, pile head {'FIXED (restrained by pile cap & tie beams)' if options.head_type == PileHeadType.FIXED else 'FREE'}. "
-             f"Toe UCS override: {_f(toe_raw, 2)} {quc_unit}" + ("" if toe_raw > 0 else " (not used - toe layer UCS governs)") + "."),
+             f"Toe UCS override: {_f(toe_raw, 2)} {quc_unit}" + ("" if toe_raw > 0 else " (not used - toe layer UCS governs)") +
+             f". Uplift upgrades (Phase 1-b): <b>{'ON' if getattr(options, 'uplift_upgrades', False) else 'OFF (v3.2.5 basis)'}</b>."),
     ]
     sec("Design Data", b)
 
@@ -204,14 +206,63 @@ def build_report(c, payload, study=None):
                 f"vs applied P = {_f(P, 1)} kN"))
 
     # tension
-    b.append(eq(f"Tension (uplift) resistance: Q<sub>u,t</sub> = Q<sub>s</sub> = <b>{_f(g['Qu_tens'], 2)} kN</b>;  "
-                f"FoS<sub>t</sub> = Q<sub>u,t</sub> / T = {_f(g['Qu_tens'], 2)} / {_f(T, 1)} = <b>{g['FoS_tension']:.2f}</b> "
-                f"(required ≥ {_f(fos_t_req)})"))
+    if g.get("uplift_detail") is not None and T > 0:
+        # v3.2.6 peer-review fix 3: governing FoS consistent with Q_all,t
+        # (judged against T - 0.9*W'); the soil/rock-only ratio is information.
+        b.append(eq(f"Tension (uplift) resistance: Q<sub>u,t</sub> = <b>{_f(g['Qu_tens'], 2)} kN</b>;  "
+                    f"FoS<sub>t</sub> (soil/rock only) = {_f(g['Qu_tens'], 2)} / {_f(T, 1)} = {_f(g['FoS_tension_soil'], 2)};  "
+                    f"FoS<sub>t,net</sub> = Q<sub>u,t</sub> / (T − 0.9·W′) = {_f(g['Qu_tens'], 2)} / {_f(T - 0.9 * g['uplift_detail']['W_prime'], 1)} = "
+                    f"<b>{g['FoS_tension']:.2f}</b> (governs, required ≥ {_f(fos_t_req)})"))
+    else:
+        b.append(eq(f"Tension (uplift) resistance: Q<sub>u,t</sub> = Q<sub>s</sub> = <b>{_f(g['Qu_tens'], 2)} kN</b>;  "
+                    f"FoS<sub>t</sub> = Q<sub>u,t</sub> / T = {_f(g['Qu_tens'], 2)} / {_f(T, 1)} = <b>{g['FoS_tension']:.2f}</b> "
+                    f"(required ≥ {_f(fos_t_req)})"))
     b.append(verdict(g["FoS_tension"] >= fos_t_req if T > 0 else True,
                      (f"Tension FoS {g['FoS_tension']:.2f} ≥ {_f(fos_t_req)} - uplift resistance ADEQUATE."
                       if T > 0 and g["FoS_tension"] >= fos_t_req else
                       ("No tension load applied - check not governing." if T <= 0 else
                        f"Tension FoS {g['FoS_tension']:.2f} &lt; {_f(fos_t_req)} - INCREASE socket length."))))
+
+    # v3.2.6 Phase 1-b: uplift upgrades detail (only when the switch is ON)
+    ud = g.get("uplift_detail")
+    if ud:
+        b.append(p("<b>3.1 Uplift upgrades (Phase 1-b, peer-approved):</b>"))
+        b.append(eq(f"Tension skin reduction ξ: sand × {_f(ud['xi_sand'])}, clay × {_f(ud['xi_clay'])}, "
+                    f"rock socket 1.00 (governed by the breakout cone + K<sub>r</sub>)"))
+        b.append(table(["Rock breakout cone (Tomlinson 1994, θ = 30°)", "Value"], [
+            ["Socket (rock) height h<sub>rock</sub>", f"{_f(ud['h_rock'])} m"],
+            ["Frustum top radius R<sub>top</sub> = D/2 + h·tanθ", f"{_f(ud['R_top'], 3)} m"],
+            ["Frustum volume V = π·(R<sub>top</sub>³ − (D/2)³)/(3·tanθ)", f"{_f(ud['V_cone'], 3)} m³"],
+            ["less pile concrete inside the socket π·(D/2)²·h = ", f"{_f(ud['V_pile_inside'], 3)} m³"],
+            ["<b>Net ground volume in the frustum</b>", f"<b>{_f(ud['V_cone_net'], 3)} m³</b>"],
+            ["Ground mass W<sub>cone</sub> = γ′<sub>r</sub>·V<sub>net</sub> (γ′ = γ − 9.81 below GWT)",
+             f"{_f(ud['W_cone'], 1)} kN"],
+            ["Overburden on the annulus π·(R<sub>top</sub>² − (D/2)²)·σ′<sub>v,eff</sub> above the cone top",
+             f"{_f(ud['W_ov'], 1)} kN"],
+            [f"Cone surface adhesion τ·A<sub>lat</sub> (τ = {_f(ud['tau_cone'], 1)} kPa; 0 = cracked rock)",
+             f"{_f(ud['tau_force'], 1)} kN"],
+            ["<b>Q<sub>cone</sub> = W<sub>cone,net</sub> + W<sub>ov</sub> + τ·A<sub>lat</sub></b>",
+             f"<b>{_f(ud['Q_cone'], 1)} kN</b>"],
+            ["Socket tension skin Q<sub>s,t,rock</sub>", f"{_f(ud['rock_skin_tens'], 1)} kN"],
+            ["E<sub>m</sub> (rock mass modulus, thickness-weighted)", f"{_f(ud['E_m_MNm2'], 1)} MN/m²"],
+            ["K<sub>r</sub> = (E<sub>c</sub>/E<sub>m</sub>)·(D<sub>s</sub>/L<sub>s</sub>)² (Kulhawy &amp; Carter 1992b)",
+             f"{ud['K_r']:.2f} → side-friction resistance ×{_f(ud['kappa'], 2)}"],
+            ["<b>Governing rock uplift = min(κ<sub>r</sub>·Q<sub>s,t</sub>, Q<sub>cone</sub>)</b>",
+             f"<b>{_f(ud['rock_governing'], 1)} kN</b>"],
+        ]))
+        b.append(note("Pile concrete is counted once only: the ground masses above exclude the pile volume "
+                      "(peer-review fix), which is carried by W′ in the allowable-uplift equation. "
+                      "The breakout-cone mechanism applies to a <b>single isolated pile</b>: in closely-spaced groups "
+                      "the cones overlap and the uplift resistance must be re-assessed for the group. K<sub>r</sub> ≥ 4 "
+                      "keeps the full side friction; a flexible socket (K<sub>r</sub> &lt; 4) reduces the FRICTION "
+                      "resistance to 0.7× (Kulhawy &amp; Carter 1992b) - the cone weight is a self-weight mechanism "
+                      "and is not stiffness-reduced."))
+        b.append(eq(f"Net pile weight W′ = A<sub>b</sub>·({ud['gamma_concrete']:.0f} kN/m³ × {_f(ud['dry_len'])} m dry + "
+                    f"({ud['gamma_concrete']:.0f} − 9.81) kN/m³ × {_f(ud['sub_len'])} m submerged) = "
+                    f"<b>{_f(ud['W_prime'], 1)} kN</b>"))
+        b.append(eq(f"<b>Allowable uplift: Q<sub>all,t</sub> = Q<sub>u,t</sub> / {_f(fos_t_req)} + 0.9·W′ = "
+                    f"{_f(g['Qu_tens'], 1)} / {_f(fos_t_req)} + {_f(0.9 * ud['W_prime'], 1)} = "
+                    f"<b>{_f(g['Qall_tens'], 1)} kN</b></b> vs applied T = {_f(T, 1)} kN"))
     sec("Geotechnical Capacity (Ultimate)", b)
 
     # ============================================= 4. structural ==========
@@ -304,11 +355,27 @@ def build_report(c, payload, study=None):
     b.append(eq(f"Links (transverse reinforcement): Ø{_f(stirrup_dia, 0)} @ {_f(stirrup_sp, 0)} mm ≤ limit min(12Ø, D, 300) = {_f(sp_lim, 0)} mm"))
     b.append(verdict(st["stirrup"]["ok"], "Link spacing within the code limit." if st["stirrup"]["ok"] else
                      "Link spacing EXCEEDS the code limit - tighten links."))
-    asv_req = 0.4 * dia * stirrup_sp / (0.95 * fy)
+    # v3.2.6 Phase 1-w: the minimum-links requirement now uses the INDEPENDENT
+    # link yield f_yv (defaults to f_y - preserves v3.2.5); verdict dynamic.
+    asv_req = 0.4 * dia * stirrup_sp / (0.95 * fyv)
     asv_prov = 2 * math.pi * stirrup_dia ** 2 / 4
-    b.append(eq(f"Shear reinforcement: A<sub>sv</sub> ≥ 0.4·b<sub>v</sub>·s<sub>v</sub>/(0.95·f<sub>yv</sub>) = "
-                f"0.4 × {_f(dia, 0)} × {_f(stirrup_sp, 0)} / (0.95 × {_f(fy, 0)}) = <b>{_f(asv_req, 1)} mm²</b> ≤ "
-                f"2-leg Ø{_f(stirrup_dia, 0)} = {_f(asv_prov, 1)} mm² <b>OK</b> (nominal links govern)"))
+    _ml = st["shear"]
+    b.append(eq(f"Shear reinforcement: A<sub>sv,min</sub> = 0.4·D·s<sub>v</sub>/(0.95·f<sub>yv</sub>) = "
+                f"0.4 × {_f(dia, 0)} × {_f(stirrup_sp, 0)} / (0.95 × <b>{_f(fyv, 0)} MPa</b>) = <b>{_f(asv_req, 1)} mm²</b> vs "
+                f"2-leg Ø{_f(stirrup_dia, 0)} = {_f(asv_prov, 1)} mm² → <b>{'OK' if _ml['min_links_ok'] else 'FAIL'}</b> (nominal links govern)"
+                + ("" if _ml.get("recommendation") is None else f" → {_esc(_ml['recommendation'])}")))
+
+    # v3.2.6 Phase 1-w: EN 1536 minimum clear spacing of the cage
+    spc = st.get("spacing_en1536")
+    if spc is not None:
+        b.append(p("<b>4.3.1 Minimum clear spacing of the cage - EN 1536:2010+A1:2015 cl. 7.5.2.6 / 7.5.2.7</b>"))
+        b.append(eq(f"D<sub>ring</sub> = D − 2·cover − 2·Ø<sub>link</sub> − Ø<sub>bar</sub> = {_f(dia, 0)} − {_f(2 * pile.cover, 0)} − "
+                    f"{_f(2 * stirrup_dia, 0)} − {_f(bar_dia, 0)} = <b>{_f(spc['D_ring_mm'], 1)} mm</b>;  "
+                    f"s<sub>clear</sub> = π·D<sub>ring</sub>/n − Ø<sub>bar</sub> = <b>{_f(spc['s_clear_mm'], 1)} mm</b> vs "
+                    f"min = max(100 mm, 4·d<sub>agg</sub>) = <b>{_f(spc['limit_mm'], 0)} mm</b> (d<sub>agg</sub> = {_f(spc['d_agg_mm'], 0)} mm)"))
+        b.append(note(_esc(spc["note_80mm"]) + "."))
+        b.append(verdict(spc["ok"], "Cage clear spacing ADEQUATE for tremie concreting." if spc["ok"] else
+                     "Clear spacing BELOW the EN 1536 minimum - reduce the number of bars or increase the pile diameter."))
 
     # v3.2.4: activated BS 8110 Table 3.8 shear check + formal N-M ULS check
     sh = st["shear"]
@@ -322,9 +389,18 @@ def build_report(c, payload, study=None):
     b.append(eq(f"Links contribution v<sub>s</sub> = 0.87·f<sub>yv</sub>·A<sub>sv</sub>/(b<sub>v</sub>·s<sub>v</sub>) = {sh['vs_links_mpa']:.3f} N/mm²;  "
                 f"v ≤ v<sub>c</sub> + v<sub>s</sub> = <b>{sh['v_allow_mpa']:.3f}</b> and v ≤ v<sub>max</sub> = "
                 f"min(0.8√f<sub>cu</sub>, 5) = {_f(sh['v_max_mpa'], 2)} N/mm²"))
-    b.append(verdict(sh["ok"], "Concrete shear capacity ADEQUATE without relying on links." if sh["ok"] and sh["v_applied_mpa"] <= sh["vc_mpa"]
-                     else ("Concrete shear ADEQUATE (with links contribution)." if sh["ok"] else
-                           "Shear stress EXCEEDS capacity - reduce spacing / increase link diameter or section.")))
+    b.append(eq(f"f<sub>yv</sub> = <b>{_f(sh['fyv_mpa'], 0)} MPa</b> ({'= f<sub>y</sub> (default)' if abs(sh['fyv_mpa'] - fy) < 1e-9 else 'independent link steel'});  "
+                f"minimum links A<sub>sv,min</sub> = {_f(sh['asv_min_req_mm2'], 1)} mm² vs A<sub>sv</sub> provided = "
+                f"{_f(sh['asv_provided_mm2'], 1)} mm² → <b>{'OK' if sh['min_links_ok'] else 'FAIL'}</b>"))
+    if sh["ok"]:
+        _sh_txt = ("Concrete shear capacity ADEQUATE without relying on links." if sh["v_applied_mpa"] <= sh["vc_mpa"]
+                   else "Concrete shear ADEQUATE (with links contribution).")
+    elif not sh["min_links_ok"]:
+        _sh_txt = ("Minimum links FAIL - A<sub>sv</sub> provided is below the cl. 3.4.7.2 requirement"
+                   + (f"; {_esc(sh['recommendation'])}" if sh.get("recommendation") else "") + ".")
+    else:
+        _sh_txt = "Shear stress EXCEEDS capacity - reduce spacing / increase link diameter or section."
+    b.append(verdict(sh["ok"], _sh_txt))
 
     nm = st["nm_check"]
     b.append(p("<b>4.5 Combined ULS check - N–M interaction envelope</b> (formal check, v3.2.4):"))
@@ -338,10 +414,133 @@ def build_report(c, payload, study=None):
     b.append(note("Point (M<sub>u</sub>, 1.5·P) must lie inside the rigorous section envelope (0.45·f<sub>cu</sub> rectangular "
                   "block + bilinear steel, exact circular-segment geometry). This protects heavily-axially-loaded piles "
                   "above the balanced point that the separate axial and moment checks cannot reveal. The tension case is "
-                  "checked only when a real horizontal load H is entered together with uplift (the accidental 3%·P and "
-                  "P·e allowances belong to the bearing case)."))
+                  "checked when a real horizontal load H is entered together with uplift (the accidental 3%·P and "
+                  "P·e allowances belong to the bearing case), or - with the Phase 1-b uplift upgrades active - "
+                  "when the pile is uplift-only (P = 0): the tension eccentricity M = 1.5·T·e then acts on the section."))
     b.append(verdict(nm["ok"], "Combined ULS (M, N) verified inside the section envelope."
                      if nm["ok"] else "ULS combination (M, 1.5·P) EXCEEDS the section envelope - increase section or reinforcement."))
+
+    # v3.2.6 Phase 1-c: crack width - BS 8110-2:1985 cl. 3.8.3 (SLS)
+    cr = st["crack"]
+    b.append(p("<b>4.6 Crack width - BS 8110-2:1985 cl. 3.8.3, Eq. 12 &amp; 13</b> (serviceability, SLS loads only):"))
+    if cr["tension_dominant"]:
+        b.append(note("<b>Not assessed - BS 8110-2:1985 cl. 3.8.3 warning:</b> " + _esc(cr["warning"])))
+    else:
+        b.append(eq(f"SLS actions: M<sub>service</sub> = M<sub>u</sub>/1.5 = {_f(cr['M_service_knm'], 1)} kN·m "
+                    f"(the factored M<sub>u</sub> is NEVER entered in the crack equations);  "
+                    f"P<sub>service</sub> = {_f(cr['N_service_kn'], 0)} kN;  "
+                    f"α<sub>e</sub> = E<sub>s</sub>/E<sub>c,eff</sub> = 200000/{_f(cr['Ec_eff_mpa'], 0)} = <b>{cr['alpha_e']:.2f}</b> "
+                    f"(long-term creep: E<sub>c,eff</sub> = 0.5 × E<sub>c,short</sub> = 0.5 × (0.2f<sub>cu</sub>+20) GPa; "
+                    f"BS 8110-2 long-term guidance ≈ 15)"))
+        b.append(eq(f"Cracked elastic NA (circular-segment equilibrium, compression steel ignored): x = <b>{cr['x_mm']:.1f} mm</b>;  "
+                    f"σ<sub>c</sub> = {_f(cr['sigma_c_mpa'], 2)} N/mm²;  "
+                    f"f<sub>s</sub> = α<sub>e</sub>·σ<sub>c</sub>·(d<sub>t</sub>−x)/x = <b>{cr['fs_mpa']:.1f} N/mm²</b> "
+                    + (f"≤ 0.8·f<sub>y</sub> = {_f(0.8*fy, 0)} N/mm² ✓"
+                       if cr["fs_ok"] else f"&gt; 0.8·f<sub>y</sub> = {_f(0.8*fy, 0)} N/mm² - section not elastic, VERIFY")))
+        b.append(eq(f"s<sub>cc</sub> = 2·r<sub>ring</sub>·sin(π/n) = {_f(cr['s_cc_mm'], 1)} mm "
+                    f"(chord between adjacent bars; r<sub>ring</sub> = D/2 − c<sub>main</sub> − Ø/2 = {_f(cr['r_ring_mm'], 0)} mm);  "
+                    f"c<sub>main</sub> = cover + link = {_f(cr['c_main_mm'], 0)} mm (one cover definition: cover to the "
+                    f"surface of the main bars, used in a<sub>cr</sub> and in Eq 12);  "
+                    f"a<sub>cr</sub> = √((s<sub>cc</sub>/2)² + (c<sub>main</sub>+Ø/2)²) − Ø/2 = <b>{cr['a_cr_mm']:.1f} mm</b>;  "
+                    f"A<sub>s,t</sub> = tension bars below NA only (n = {cr['n_t_bars']}) = {_f(cr['A_st_mm2'], 0)} mm²;  "
+                    f"b<sub>t</sub> = chord at steel CG = {_f(cr['b_t_mm'], 1)} mm"))
+        b.append(eq(f"ε<sub>m</sub> = ε<sub>1</sub> − ε<sub>2</sub> = {cr['eps1']:.2e} − {cr['eps2']:.2e} = <b>{cr['eps_m']:.2e}</b>  "
+                    f"(ε<sub>1</sub> = σ<sub>c</sub>·(a′−x)/(E<sub>c,eff</sub>·x) at a′ = h = D = {_f(dia, 0)} mm (extreme tension face);  "
+                    f"ε<sub>2</sub> = b<sub>t</sub>(h−x)(a′−x)/(3E<sub>s</sub>A<sub>s,t</sub>(d<sub>t</sub>−x)) as printed in Eq 13 "
+                    f"(denominator to the tension steel, not (h−x)); ε<sub>m</sub> ≤ 0 or x ≥ d<sub>t</sub> → w = 0)"))
+        b.append(eq(f"<b>w = 3·a<sub>cr</sub>·ε<sub>m</sub> / (1 + 2·(a<sub>cr</sub> − c<sub>main</sub>)/(h−x)) = "
+                    f"{cr['w_mm']:.3f} mm</b> vs adopted limit {_f(cr['limit_mm'], 2)} mm"
+                    + (" (uncracked)" if cr.get("note", "").startswith("uncracked") else "")))
+        b.append(note("Eq. 13 was derived for a rectangular tension zone of width b<sub>t</sub>; for the circular "
+                      "section b<sub>t</sub> is taken as the chord at the tension steel centroid (peer-specified)."))
+        b.append(verdict(bool(cr["ok"]),
+                         "Section uncracked at SLS (ε<sub>m</sub> ≤ 0) - crack width w = 0."
+                         if cr["ok"] and cr.get("note", "").startswith("uncracked") else
+                         "Calculated surface crack width within the adopted limit."
+                         if cr["ok"] else
+                         "Calculated crack width EXCEEDS the adopted limit - increase reinforcement / section, "
+                         "or review the limit for the exposure condition."))
+
+    # v3.2.6 Phase 1-d: slenderness & buckling of the free-standing portion
+    sl = st.get("slender")
+    if sl is not None:
+        b.append(p("<b>4.7 Slenderness &amp; buckling of the free-standing pile - BS 8110-1:1997 "
+                   "cl. 3.8.1.3 / 3.8.1.7 / 3.8.3.1 &amp; 3.8.3.7 (Table 3.21)</b>"))
+        if not sl["active"]:
+            b.append(note("Check enabled but <b>not triggered</b> - " + _esc(sl["note"]) + "."))
+        else:
+            b.append(eq(f"Triggered by: {'; '.join(_esc(t) for t in sl['triggered_by'])}.  "
+                        f"L<sub>free</sub> = exposed + scour = {_f(sl['L_free_m'], 2)} m;  "
+                        f"L<sub>embed</sub> = {_f(sl['L_embed_m'], 2)} m;  "
+                        f"E<sub>p</sub>I<sub>p</sub> (gross) = {_f(sl['EI_knm2'] / 1000.0, 1)} MN·m²;  "
+                        f"governing layer below the ground/scour line: {_esc(sl['soil_gov'])} (E<sub>s</sub> = {_f(sl['es_gov_kpa'], 0)} kPa)"))
+            if sl["soil_gov"] == "sand":
+                b.append(eq(f"Davisson &amp; Robinson (1965), linear n<sub>h</sub> = {_f(sl['nh_MN_m3'], 2)} MN/m³:  "
+                            f"T = (E<sub>p</sub>I<sub>p</sub>/n<sub>h</sub>)^(1/5) = {_f(sl['T_m'], 3)} m → "
+                            f"L<sub>s</sub> = 1.8·T = {_f(sl['L_s_m'], 3)} m  ({_esc(sl['validity'])})"))
+            else:
+                b.append(eq(f"Davisson &amp; Robinson (1965), constant k<sub>h</sub> - Vesic (1961): "
+                            f"k<sub>h</sub> = 0.65·(E<sub>s</sub>·D⁴/E<sub>p</sub>I<sub>p</sub>)^(1/12)·(E<sub>s</sub>/D) = "
+                            f"{_f(sl['k_h_knm3'], 0)} kN/m³;  k<sub>1</sub> = k<sub>h</sub>·D = {_f(sl['k_1_knm2'], 0)} kN/m²;  "
+                            f"R = (E<sub>p</sub>I<sub>p</sub>/k<sub>1</sub>)^(1/4) = {_f(sl['R_m'], 3)} m → "
+                            f"L<sub>s</sub> = 1.4·R = {_f(sl['L_s_m'], 3)} m  ({_esc(sl['validity'])})"))
+            b.append(eq(f"l<sub>e</sub> = K·(L<sub>free</sub> + L<sub>s</sub>) = {_f(sl['K'], 1)} × ({_f(sl['L_free_m'], 2)} + {_f(sl['L_s_m'], 3)}) = "
+                        f"<b>{_f(sl['l_e_m'], 2)} m</b>  (K = 2.0 free head / 1.2 braced);  "
+                        f"l<sub>e</sub>/D = <b>{sl['le_over_D']:.2f}</b> vs {_f(sl['limit_le_over_D'], 0)} "
+                        f"({'braced' if sl['braced'] else 'unbraced'});  cap 60·D = {_f(60.0 * dia / 1000.0, 1)} m"))
+            if sl["over_60D"]:
+                b.append(verdict(False, _esc(sl["note"])))
+            elif sl["category"] == "short":
+                b.append(verdict(True, _esc(sl["note"])))
+            else:
+                b.append(eq(f"β<sub>a</sub> = (l<sub>e</sub>/D)²/2000 = {sl['beta_a']:.4f} (Table 3.21 source formula: "
+                            f"12→0.072, 15→0.113, 20→0.20, 30→0.45);  "
+                            f"N<sub>uz</sub> = 0.45·f<sub>cu</sub>·A<sub>c</sub> + 0.95·f<sub>y</sub>·A<sub>sc</sub> = {_f(sl['N_uz_kn'], 0)} kN;  "
+                            f"N<sub>bal</sub> = {_f(sl['N_bal_kn'], 0)} kN (balance point of the §4.5 N–M envelope);  "
+                            f"N = 1.5·P = {_f(sl['N_uls_kn'], 0)} kN → K<sub>red</sub> = min((N<sub>uz</sub>−N)/(N<sub>uz</sub>−N<sub>bal</sub>), 1) = "
+                            f"{sl['K_red']:.3f}"))
+                b.append(eq(f"a<sub>u</sub> = β<sub>a</sub>·K<sub>red</sub>·D = {_f(sl['a_u_mm'], 1)} mm → "
+                            f"<b>M<sub>add</sub> = N·a<sub>u</sub> = {_f(sl['M_add_knm'], 1)} kN·m</b>, added to the ULS compression case: "
+                            f"M<sub>u</sub> = {_f(st['Mmax_knm'], 1)} + {_f(sl['M_add_knm'], 1)} = {_f(st.get('M_design_knm'), 1)} kN·m checked in §4.5. "
+                            f"M<sub>add</sub> does NOT enter the service crack check (§4.6)."))
+                b.append(verdict(True, _esc(sl["note"]) + " - see the §4.5 verdict with the amplified moment."))
+
+    # v3.2.6 Phase 1-e: downdrag / negative skin friction (Fellenius)
+    dn = st.get("downdrag")
+    if dn is not None:
+        b.append(p("<b>4.8 Negative skin friction / downdrag - Fellenius method</b>"))
+        if not dn["active"]:
+            b.append(note("Downdrag enabled but <b>no compressible layer is designated</b> - " + _esc(dn["note"]) + "."))
+        else:
+            for e in dn["layers"]:
+                if dn["method"] == "beta":
+                    b.append(eq(f"{_esc(e['name'])} ({_esc(e['type'])}) {_f(e['z_top_m'], 2)}–{_f(e['z_bot_m'], 2)} m:  "
+                                f"f<sub>n</sub> = β·σ′<sub>v</sub>(mid) = {_f(e['beta'], 2)} × {_f(e['sigma_mid_kpa'], 1)} kPa = "
+                                f"<b>{_f(e['f_n_kpa'], 2)} kPa</b> → Q<sub>dnd</sub> = f<sub>n</sub>·π·D·Δz = "
+                                f"{_f(e['f_n_kpa'], 2)}×{_f(dn['perimeter_m'], 3)}×{_f(e['thickness_m'], 2)} = "
+                                f"<b>{_f(e['Q_dnd_kn'], 1)} kN</b>"))
+                else:
+                    b.append(eq(f"{_esc(e['name'])} ({_esc(e['type'])}) {_f(e['z_top_m'], 2)}–{_f(e['z_bot_m'], 2)} m:  "
+                                f"f<sub>n</sub> = f<sub>s</sub> (engine) = <b>{_f(e['f_n_kpa'], 2)} kPa</b> → Q<sub>dnd</sub> = "
+                                f"f<sub>n</sub>·π·D·Δz = {_f(e['f_n_kpa'], 2)}×{_f(dn['perimeter_m'], 3)}×{_f(e['thickness_m'], 2)} = "
+                                f"<b>{_f(e['Q_dnd_kn'], 1)} kN</b>"))
+            b.append(eq(f"Neutral plane (conservative Phase-1 rule) = bottom of the deepest compressible layer = "
+                        f"<b>{_f(dn['NP_depth_m'], 2)} m</b>;  <b>Q<sub>drag</sub> = Σ Q<sub>dnd</sub> = {_f(dn['Q_drag_kn'], 1)} kN</b> "
+                        f"(perimeter π·D = {_f(dn['perimeter_m'], 3)} m)"))
+            if any(e["type"] == "rock" for e in dn["layers"]):
+                b.append(note("A <b>sound rock</b> layer is marked compressible: rock is not normally subject to "
+                              "downdrag - β = 0.30 is applied as the SILT-EQUIVALENT default (peer note); "
+                              "override per layer via <code>beta_dnd</code> if needed."))
+            b.append(eq(f"Applied ONLY to the structural side:  §4.1 working stress uses N = P + Q<sub>drag</sub> = "
+                        f"{_f(P + dn['Q_drag_kn'], 0)} kN (σ<sub>c</sub> = {st['working_stress_mpa']:.2f} MPa vs "
+                        f"{_f(st['allowable_stress_mpa'], 1)} MPa allowable);  §4.5 N–M uses N = 1.5·(P + Q<sub>drag</sub>) = "
+                        f"{_f(1.5 * (P + dn['Q_drag_kn']), 0)} kN;  §5 settlement runs with P + Q<sub>drag</sub> "
+                        f"(all three settlement terms are linear in the service axial load)."))
+            b.append(note("<b>The critical rule (peer-specified):</b> the dragload is <b>NOT deducted</b> from the "
+                          "geotechnical Q<sub>u</sub> - the FoS in §3 is unchanged - and it does <b>NOT</b> enter the "
+                          "service crack check (§4.6)." + ((" " + _esc(dn["note"])) if dn.get("note") else "")))
+            b.append(verdict(True, f"Dragload Q<sub>drag</sub> = {_f(dn['Q_drag_kn'], 1)} kN acts at the neutral plane; "
+                             "the structural checks above already include it."))
     sec("Structural Design", b)
 
     # ============================================= 5. settlement ==========
@@ -380,15 +579,33 @@ def build_report(c, payload, study=None):
         vrow("Axial utilization vs safe N", "≤ 100 %", f"{_f(100*st['utilization_vs_safe'], 1)} %", st["utilization_vs_safe"] <= 1.0),
         vrow("Min. reinforcement ratio", f"≥ {rho_min_ui:.2f} % (N–M verified)", f"{st['rho_prov_pct']:.3f} %", st["rho_ok"]),
         vrow("Concrete shear (Table 3.8)", f"≤ {st['shear']['v_allow_mpa']:.2f} MPa", f"{st['shear']['v_applied_mpa']:.2f} MPa", st["shear"]["ok"]),
+        vrow("EN 1536 clear spacing", f"≥ {_f(st['spacing_en1536']['limit_mm'], 0)} mm",
+             f"{_f(st['spacing_en1536']['s_clear_mm'], 1)} mm (d<sub>agg</sub> {_f(st['spacing_en1536']['d_agg_mm'], 0)} mm)",
+             st["spacing_en1536"]["ok"]),
         vrow("N–M interaction (ULS)", "inside envelope", f"M_u = {_f(st['nm_check']['Mu_comp_knm'], 0)} kN·m / cap "
              + (_f(st['nm_check']['M_cap_comp_knm'], 0) if st['nm_check']['M_cap_comp_knm'] is not None else "—") + " kN·m", st["nm_check"]["ok"]),
         vrow("Uplift steel", f"≥ {_f(st['as_uplift_req_mm2'], 0)} mm²" if T > 0 else "—",
              f"{_f(Asc, 0)} mm²", st["uplift_ok"] if T > 0 else True),
+        vrow("Crack width (BS 8110-2)", f"≤ {_f(st['crack']['limit_mm'], 2)} mm",
+             (f"{st['crack']['w_mm']:.3f} mm" if st['crack'].get('w_mm') is not None else "not assessed (direct tension)"),
+             st["crack"]["ok"] if st["crack"].get("ok") is not None else True),
+        *([vrow("Downdrag (Fellenius)", "not deducted from Q<sub>u</sub>",
+                (f"Q<sub>drag</sub> = {_f(st['downdrag']['Q_drag_kn'], 0)} kN @ NP {_f(st['downdrag']['NP_depth_m'], 1)} m"
+                 if st['downdrag']['active'] else "no compressible layer designated"),
+                True)] if st.get("downdrag") is not None else []),
+        *([vrow("Slenderness (BS 8110-1)",
+                f"l<sub>e</sub>/D &lt; {_f(st['slender']['limit_le_over_D'], 0)}; cap 60·D = {_f(60.0 * dia / 1000.0, 1)} m",
+                (f"l<sub>e</sub>/D = {st['slender']['le_over_D']:.1f} ({st['slender']['category']})"
+                 + (f", M<sub>add</sub> = {_f(st['slender']['M_add_knm'], 1)} kN·m" if st['slender']['M_add_knm'] > 0 else "")),
+                st["slender"]["ok"])] if st.get("slender") is not None else []),
         vrow("Link spacing", f"≤ {_f(sp_lim, 0)} mm", f"{_f(stirrup_sp, 0)} mm", st["stirrup"]["ok"]),
     ]
     all_ok = g["FoS"] >= fos_req and (T <= 0 or g["FoS_tension"] >= fos_t_req) and st["concrete_stress_ok"] \
         and st["utilization_vs_safe"] <= 1.0 and st["rho_ok"] and st["stirrup"]["ok"] \
-        and st["shear"]["ok"] and st["nm_check"]["ok"] and (T <= 0 or st["uplift_ok"])
+        and st["shear"]["ok"] and st["nm_check"]["ok"] and (T <= 0 or st["uplift_ok"]) \
+        and st["spacing_en1536"]["ok"] \
+        and st["crack"].get("ok") is not False \
+        and (st.get("slender") is None or st["slender"].get("ok") is not False)
     overall = ("ADEQUATE" if all_ok else "NOT ADEQUATE - see failed checks")
     concl = (f"The proposed bored pile Ø{_f(dia, 0)} mm × {_f(pile.pile_length)} m "
              f"({bar_num}×Ø{_f(bar_dia, 0)}, links Ø{_f(stirrup_dia, 0)}@{_f(stirrup_sp, 0)}) under "
@@ -426,11 +643,13 @@ def build_report(c, payload, study=None):
     sec("Notes, References & Certification", [
         p("<b>References:</b> BS 8004:1986 (Code of practice for foundations — piling tolerances 1 in 75 from vertical "
           "/ 75 mm positional; FoS 2.0–3.0 with load-test justification); BS 8110-1:1997 (Structural use of concrete) "
-          "Eq. 38, cl. 3.12.5.3, Table 3.8 (concrete shear), Table 3.27, Chart 14 (circular column charts); Tomlinson, "
+          "Eq. 38, cl. 3.12.5.3, Table 3.8 (concrete shear), Table 3.27, Chart 14 (circular column charts); "
+          "BS 8110-2:1985 cl. 3.8.3 Eq. 12 &amp; 13 (crack width, service loads); Tomlinson, "
           "\"Pile Design and Construction Practice\", 3rd ed. 1987 (Reese &amp; Matlock coefficients, fixed-head "
           "F<sub>s</sub> = A<sub>v</sub> − 0.93·B<sub>v</sub>); Rosenberg &amp; Journeaux (1976) / "
           "Williams &amp; Pells (1980) rock-socket design methods; Vesic (1977) / Poulos &amp; Davis (1980) "
-          "shaft-settlement influence factors; IBC 2009."),
+          "shaft-settlement influence factors; Tomlinson (1994, 4th ed.) rock-socket uplift breakout cone "
+          "(θ = 30°, τ = 0 in cracked rock) with Kulhawy &amp; Carter (1992b) socket stiffness K<sub>r</sub>; IBC 2009."),
 
         p("<b>Method statement:</b> Shaft friction and end bearing are computed per layer. In the comparative "
           "socket mode ALL published methods (Williams &amp; Pells, Terzaghi adhesion, Rosenberg &amp; Journeaux) are "
