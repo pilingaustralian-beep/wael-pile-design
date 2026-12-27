@@ -1,0 +1,52 @@
+{
+  "P1": {
+    "fingerprint": {
+      "N_drag": null,
+      "as_uplift": 0.0,
+      "geo_FoS": 3.720444916950732,
+      "geo_Qu_kN": 13021.557209327562,
+      "lat_Mmax": 875.9410180380536,
+      "lat_T": 2.311585795793591,
+      "lat_Zmax": 8.652069084519441,
+      "lat_curve_last": [
+        9.246343183174364,
+        413.87813331687266,
+        -0.13586781348958432,
+        -13.68
+      ],
+      "lat_curve_n": 17,
+      "lat_method": "Simplified (Reese-Matlock)",
+      "st_Mmax_knm": 875.9410180380536,
+      "st_crack_w": 0.11855638575993287,
+      "st_nm_ok": false,
+      "st_rho_ok": false,
+      "st_shear_v_u": null
+    },
+    "sha256": "c42104aedcd289da8ce40dee3d91804b0f4758551bb45607fd8bb47b395322da"
+  },
+  "P2": {
+    "fingerprint": {
+      "N_drag": 0.0,
+      "as_uplift": 2557.544757033248,
+      "geo_FoS": 5.366907381429176,
+      "geo_Qu_kN": 9660.433286572515,
+      "lat_Mmax": 492.1945731799508,
+      "lat_T": 2.0433962190077386,
+      "lat_Zmax": 8.808864297860302,
+      "lat_curve_last": [
+        8.173584876030954,
+        8.657662074991702,
+        -0.4358633770261718,
+        -16.34207036396663
+      ],
+      "lat_curve_n": 17,
+      "lat_method": "Simplified (Reese-Matlock)",
+      "st_Mmax_knm": 492.1945731799508,
+      "st_crack_w": 0.24081177508011958,
+      "st_nm_ok": false,
+      "st_rho_ok": false,
+      "st_shear_v_u": null
+    },
+    "sha256": "045accfee887e57abefb87eaf9ae8c2a55c02f461be352d892f6c64c68117b4d"
+  }
+}

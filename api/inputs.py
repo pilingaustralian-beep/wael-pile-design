@@ -57,6 +57,14 @@ class SoilLayer:
 
     rock_method: RockMethod = RockMethod.ROSENBERG_JOURNEAUX
 
+    # Phase 2 T3: optional nonlinear p-y / fd_linear per-layer overrides.
+    # None = auto-derive in py_bridge (API RP 2A k table / eps50 bands /
+    # cu 96 kPa model rule) - keeps saved v3.3.0 projects backward compatible.
+    k_py: Optional[float] = None      # MN/m3 - sand initial subgrade modulus
+    eps50: Optional[float] = None     # [-] - clay strain at 50% stress
+    J: Optional[float] = None         # [-] - clay p-u slope factor (0.5/0.25)
+    clay_model: str = "auto"          # auto | matlock | welch_reese
+
 @dataclass
 class PileGeometry:
     diameter: float = 700            # mm
