@@ -595,8 +595,10 @@ def build_report(c, payload, study=None):
                 True)] if st.get("downdrag") is not None else []),
         *([vrow("Slenderness (BS 8110-1)",
                 f"l<sub>e</sub>/D &lt; {_f(st['slender']['limit_le_over_D'], 0)}; cap 60·D = {_f(60.0 * dia / 1000.0, 1)} m",
-                (f"l<sub>e</sub>/D = {st['slender']['le_over_D']:.1f} ({st['slender']['category']})"
-                 + (f", M<sub>add</sub> = {_f(st['slender']['M_add_knm'], 1)} kN·m" if st['slender']['M_add_knm'] > 0 else "")),
+                ((f"l<sub>e</sub>/D = {st['slender']['le_over_D']:.1f} ({st['slender']['category']})"
+                  + (f", M<sub>add</sub> = {_f(st['slender']['M_add_knm'], 1)} kN·m" if st['slender']['M_add_knm'] > 0 else ""))
+                 if st['slender']['active']
+                 else "not triggered (no exposed length / scour / C_u < 15 kPa)"),
                 st["slender"]["ok"])] if st.get("slender") is not None else []),
         vrow("Link spacing", f"≤ {_f(sp_lim, 0)} mm", f"{_f(stirrup_sp, 0)} mm", st["stirrup"]["ok"]),
     ]
