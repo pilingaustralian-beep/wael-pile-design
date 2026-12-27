@@ -1,20 +1,16 @@
-# Deploying the Pile Design Suite on Vercel (web v3.0)
+# Deploying the Pile Design Suite on Vercel (web v3.x)
 
-This repository now contains **two frontends over the same untouched v2.7
-calculation engine**:
+The repository has a **single active frontend**:
 
 | Path | What it is | Runs where |
 |---|---|---|
-| `app.py` | Streamlit suite (v2.7, unchanged) | Streamlit Community Cloud |
-| `web/` + `api/` | English light-theme web app (v3.0) | **Vercel (free Hobby plan)** |
+| `web/` + `api/` | English light-theme web app (production v3.3.0) | **Vercel (free Hobby plan)** |
 
 The Vercel app calls the engine through a single FastAPI serverless function
-(`api/index.py`). The engine modules inside `api/` are **byte-exact copies** of
-the repo-root modules — never edit them directly; regenerate with:
-
-```bash
-python3 scripts/vercel_build/sync_engine.py   # when repo root changes
-```
+(`api/index.py`). The engine modules live **only inside `api/`** — edit them
+there directly. (The pre-v3.0 Streamlit suite and the duplicate repo-root
+engine copies were removed in the legacy cleanup commit; they remain
+retrievable from git history, e.g. tag `v3.2.5-stable-baseline`.)
 
 ## Deploy steps (dashboard, ~2 minutes)
 
