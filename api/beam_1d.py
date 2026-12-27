@@ -75,6 +75,10 @@ import math
 
 import numpy as np
 
+# numpy 2.x renamed trapz -> trapezoid and later REMOVED trapz entirely (the
+# Vercel runtime installs the latest numpy); numeric semantics identical.
+_trapezoid = getattr(np, "trapezoid", None) or np.trapz
+
 __all__ = ["solve_beam_1d", "clamp_secant", "HEAD_MODES", "TOE_MODES"]
 
 HEAD_MODES = ("free", "fixed", "partial")
@@ -264,10 +268,10 @@ def solve_beam_1d(z, EI, k, H=0.0, M_t=0.0, w=None, head="free", k_rot=None,
 
     # global equilibrium residuals (exact identities for the free toe)
     if toe == "free":
-        p_int = float(np.trapz(p, z))
-        w_int = float(np.trapz(w_n, z))
-        pz = float(np.trapz(p * z, z))
-        wz = float(np.trapz(w_n * z, z))
+        p_int = float(_trapezoid(p, z))
+        w_int = float(_trapezoid(w_n, z))
+        pz = float(_trapezoid(p * z, z))
+        wz = float(_trapezoid(w_n * z, z))
         scale_f = max(abs(H), abs(w_int), 1e-9)
         scale_m = max(abs(H) * float(z[-1]), abs(M_t), abs(float(M[0])), 1e-9)
         eq = {"dforce": abs(p_int - (H + w_int)) / scale_f,

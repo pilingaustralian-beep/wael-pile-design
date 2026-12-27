@@ -48,6 +48,10 @@ import math
 
 import numpy as np
 
+# numpy 2.x renamed trapz -> trapezoid and later REMOVED trapz entirely (the
+# Vercel runtime installs the latest numpy); numeric semantics identical.
+_trapezoid = getattr(np, "trapezoid", None) or np.trapz
+
 from beam_1d import solve_beam_1d, clamp_secant
 
 __all__ = ["api_sand_coeffs", "api_sand_A", "api_sand_pu", "api_sand_py",
@@ -252,10 +256,10 @@ def solve_nonlinear(z, EI, py_fn, y_floor=0.0, k_init=None, H=0.0, M_t=0.0,
         k = omega * k_sec + (1.0 - omega) * k
 
     # true-curve equilibrium residuals (free toe identities, as in T1)
-    p_int = float(np.trapz(p_py, z))
-    w_int = float(np.trapz(w_n, z))
-    pz = float(np.trapz(p_py * z, z))
-    wz = float(np.trapz(w_n * z, z))
+    p_int = float(_trapezoid(p_py, z))
+    w_int = float(_trapezoid(w_n, z))
+    pz = float(_trapezoid(p_py * z, z))
+    wz = float(_trapezoid(w_n * z, z))
     scale_f = max(abs(H), abs(w_int), 1e-9)
     scale_m = max(abs(H) * float(z[-1]), abs(M_t), abs(float(r["M"][0])), 1e-9)
     eq = {"dforce": abs(p_int - (H + w_int)) / scale_f,
