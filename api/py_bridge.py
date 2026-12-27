@@ -223,6 +223,24 @@ def _design_loads(loads, options):
     return h, mt_s, fos * mt_s, fos * h
 
 
+def _design_loads_max(loads, options):
+    """Peer T3 decision 4 (the two NEW modes only - fd_linear / py_nonlinear):
+    H_design = max(H_raw, 3%P) - NOT the reese_matlock 'H if H>0 else 3%P'
+    rule, whose jump lets a small real H (e.g. H = 10 kN wind) cut the
+    design shear from 54 kN (3% of 1800) down to 10 kN (5.4x reduction).
+    The guide already states max(H, 3%·P) for these modes.  Reese-Matlock
+    keeps its legacy rule for now (g1 byte-parity; unification is a later
+    one-line commit).  Gulf +P/75 unchanged.  The uplift clean ULS pass
+    (CORRECTION 2) stays on H_raw only - handled by the caller."""
+    h = max(float(loads.horizontal),
+            float(options.assumed_horizontal_pct) * float(loads.working_vertical))
+    if bool(getattr(options, "gulf_lateral", False)):
+        h += float(loads.working_vertical) / 75.0
+    mt_s = float(loads.working_vertical) * float(options.out_of_position)
+    fos = float(options.fos_structural)
+    return h, mt_s, fos * mt_s, fos * h
+
+
 # ------------------------------------------------- nonlinear p-y builder
 def build_py_model(layers, d_m, ei_knm2, z, gwt_depth, cyclic=False, k0=0.4):
     """Precompute the static per-node p-y model for a fixed node grid z
@@ -350,7 +368,7 @@ def run_fd_linear(layers, pile, loads, options):
     ei = _ei_knm2(options, d_m)
     z = _z_grid(pile)
     head = _head_mode(options)
-    h_s, mt_s, mt_u, _ = _design_loads(loads, options)
+    h_s, mt_s, mt_u, _ = _design_loads_max(loads, options)
     fos = float(options.fos_structural)
     gwt = abs(float(pile.gwt_level) - float(pile.ground_level))
 
@@ -422,7 +440,7 @@ def run_py_nonlinear(layers, pile, loads, options, n_drag=0.0,
     z = _z_grid(pile)
     model = build_py_model(layers, d_m, ei, z, gwt, cyclic=cyclic, k0=k0)
     head = _head_mode(options)
-    h_s, mt_s, mt_u, _ = _design_loads(loads, options)
+    h_s, mt_s, mt_u, _ = _design_loads_max(loads, options)
     fos = float(options.fos_structural)
 
     res_s = solve_nonlinear(z, ei, model["py_fn"], y_floor=model["y_floor"],
