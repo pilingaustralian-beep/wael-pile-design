@@ -486,8 +486,10 @@ def downdrag_fellenius(segments, raw_layers, D_m, pile_top_m, toe_depth_m,
     - f_n = f_s (the engine's own unit friction for that segment, including
       the critical-depth cap) by default; or the beta method
       f_n = beta * sigma'_v(mid) with peer defaults by soil type
-      (clay 0.25, sand/fill 0.40, rock 0.30) and an optional per-layer
-      beta_dnd override. sigma'_v follows the engine convention
+      (clay 0.25, SILT-EQUIVALENT 0.30, sand/fill 0.40) and an optional
+      per-layer beta_dnd override. Sound rock is not normally compressible;
+      a rock layer marked compressible takes the 0.30 silt-equivalent.
+      sigma'_v follows the engine convention
       gamma' = gamma - 9.81 below the water table (the segment's own
       sigma_mid value is reused, so both methods see identical stresses).
     - Neutral plane (clearly-stated conservative Phase-1 rule): the bottom of

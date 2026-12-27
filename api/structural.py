@@ -93,6 +93,33 @@ def stirrup_spacing_check(pile_dia_mm, bar_dia_mm, stirrup_sp_mm):
     return stirrup_sp_mm, limit, stirrup_sp_mm <= limit
 
 
+def en1536_clear_spacing_check(dia_mm, cover_mm, link_dia_mm, bar_dia_mm,
+                               n_bars, d_agg_mm=20.0):
+    """v3.2.6 Phase 1-w: EN 1536:2010+A1:2015 cl. 7.5.2.6 / 7.5.2.7 minimum
+    CLEAR HORIZONTAL spacing between the longitudinal bars of the tremie
+    cage (always-on detailing check; d_agg optional, default 20 mm).
+
+      D_ring  = D - 2*cover - 2*link_dia - bar_dia   (actual cage ring dia)
+      s_clear = pi*D_ring/n - bar_dia                (true bar-to-bar clear gap)
+      limit   = max(100 mm, 4*d_agg)
+      cl. 7.5.2.7 allows 80 mm ONLY inside the splice/overlap region and
+      only when d_agg <= 20 mm (surfaced as a note, not applied).
+
+    Reference cage (Ø600, cover 75, Ø8 links, 10xØ16):
+      D_ring = 600 - 150 - 16 - 16 = 418 mm -> s_clear = 115.3 mm  PASS.
+    Dense cage (12xØ20): D_ring = 414 -> s_clear = 88.4 mm          FAIL.
+    """
+    n = max(int(n_bars), 1)
+    d_ring = dia_mm - 2.0 * cover_mm - 2.0 * link_dia_mm - bar_dia_mm
+    s_clear = (math.pi * d_ring / n) - bar_dia_mm if d_ring > 0 else 0.0
+    limit = max(100.0, 4.0 * d_agg_mm)
+    ok = s_clear >= limit
+    return {"D_ring_mm": d_ring, "s_clear_mm": s_clear, "limit_mm": limit,
+            "d_agg_mm": d_agg_mm, "ok": bool(ok),
+            "note_80mm": ("cl. 7.5.2.7 allows 80 mm ONLY inside the "
+                          "splice/overlap region and only when d_agg <= 20 mm")}
+
+
 def shear_check(dia_mm, Ac_mm2, Asc_mm2, V_max_kN, fcu, fos_load=1.5,
                 stirrup_dia_mm=8, stirrup_legs=2, stirrup_sp_mm=150, fyv=460.0):
     """v3.2.4: concrete shear check ALIGNED to BS 8110-1:1997 Table 3.8 and
@@ -131,8 +158,27 @@ def shear_check(dia_mm, Ac_mm2, Asc_mm2, V_max_kN, fcu, fos_load=1.5,
     asv_legs = math.pi * (stirrup_dia_mm ** 2) / 4.0 * stirrup_legs
     v_s = 0.87 * fyv * asv_legs / (b_v * stirrup_sp_mm) if b_v * stirrup_sp_mm > 0 else 0.0
 
+    # v3.2.6 Phase 1-w: BS 8110-1 cl. 3.4.7.2 minimum links with the
+    # INDEPENDENT link yield f_yv (default = f_y preserves v3.2.5). The
+    # requirement spans the FULL section width (peer hand-check:
+    # 0.4*D*sv/(0.95*fyv) = 151.6 mm2 for Ø8@150 R250 -> FAIL, Ø10 = 157.1
+    # OK), while v_s keeps the effective web b_v = 0.8 D (peer-confirmed
+    # 0.559 -> 0.304 MPa for R250).
+    asv_min_req = 0.4 * dia_mm * stirrup_sp_mm / (0.95 * fyv) if fyv > 0 else 0.0
+    min_links_ok = asv_legs >= asv_min_req
+    recommendation = None
+    if not min_links_ok:
+        for d_std in (10.0, 12.0, 16.0, 20.0, 25.0, 32.0, 40.0):
+            if d_std <= stirrup_dia_mm:
+                continue
+            a_std = math.pi * d_std ** 2 / 4.0 * stirrup_legs
+            if a_std >= asv_min_req:
+                recommendation = (f"upgrade links to Ø{int(d_std)} "
+                                  f"({a_std:.1f} mm² ≥ {asv_min_req:.1f} mm²)")
+                break
+
     v_max_abs = min(0.8 * math.sqrt(fcu), 5.0)
-    ok = (v <= v_c + v_s) and (v <= v_max_abs)
+    ok = (v <= v_c + v_s) and (v <= v_max_abs) and min_links_ok
     return {
         "V_service_kn": V_max_kN,
         "V_u_kn": v_u,
@@ -143,6 +189,11 @@ def shear_check(dia_mm, Ac_mm2, Asc_mm2, V_max_kN, fcu, fos_load=1.5,
         "vs_links_mpa": v_s,
         "v_allow_mpa": v_c + v_s,
         "v_max_mpa": v_max_abs,
+        "fyv_mpa": fyv,
+        "asv_min_req_mm2": asv_min_req,
+        "asv_provided_mm2": asv_legs,
+        "min_links_ok": bool(min_links_ok),
+        "recommendation": recommendation,
         "ok": bool(ok),
     }
 

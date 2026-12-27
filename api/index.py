@@ -35,6 +35,7 @@ from inputs import (SoilLayer, PileGeometry, Loads, DesignOptions, SoilType,
 from geotechnical_pro import calculate_layered_bearing, downdrag_fellenius
 from structural import (
     concrete_stress_check,
+    en1536_clear_spacing_check,
     get_concrete_modulus,
     reinforcement_area,
     ultimate_axial_capacity,
@@ -381,8 +382,15 @@ def _compute_all(payload: dict) -> dict:
     # v3.2.4: activated BS 8110 Table 3.8 shear check (factored shear from the
     # service lateral distribution; V_max is at the head where Fs(0) = 1.0).
     v_service = max((abs(row[3]) for row in lateral.get("curve", [])), default=0.0)
+    # v3.2.6 Phase 1-w: independent link yield f_yv (default = f_y preserves
+    # v3.2.5) and the always-on EN 1536 clear-spacing check.
+    _fyv_raw = reinf.get("fyv")
+    fyv = float(_fyv_raw) if _fyv_raw not in (None, "", 0, "0") else fy
+    d_agg = _f(payload.get("settings", {}).get("d_agg_mm"), 20.0)
+    spacing_en = en1536_clear_spacing_check(dia, pile.cover, stirrup_dia, bar_dia,
+                                            bar_num, d_agg)
     shear = shear_check(dia, Ac, Asc, v_service, fcu, fos_load=options.fos_structural,
-                        stirrup_dia_mm=stirrup_dia, stirrup_legs=2, stirrup_sp_mm=stirrup_sp, fyv=fy)
+                        stirrup_dia_mm=stirrup_dia, stirrup_legs=2, stirrup_sp_mm=stirrup_sp, fyv=fyv)
 
     # v3.2.4: formal ULS combined check on the N-M envelope.
     #   Compression: (M_u, 1.5P) - M_u is already the factored design envelope.
@@ -497,6 +505,7 @@ def _compute_all(payload: dict) -> dict:
         "utilization_vs_safe": (loads.working_vertical + N_drag) / (N_ult / 1.5) if N_ult > 0 else None,
         "Mmax_knm": _py(Mmax),
         "shear": shear,
+        "spacing_en1536": spacing_en,
         "nm_check": nm,
         "crack": crack,
         "as_uplift_req_mm2": as_uplift,
@@ -512,7 +521,7 @@ def _compute_all(payload: dict) -> dict:
         "layers_clean": [_clean_layer(raw) for raw in payload.get("layers", [])],
         "ignored_flags": [bool(l.ignore_skin_friction) for l in layers],
         "pile": pile, "loads": loads, "options": options,
-        "dia": dia, "fcu": fcu, "fy": fy,
+        "dia": dia, "fcu": fcu, "fy": fy, "fyv": fyv,
         "bar_dia": bar_dia, "bar_num": bar_num,
         "stirrup_dia": stirrup_dia, "stirrup_sp": stirrup_sp,
         "socket_mode": bool(payload.get("settings", {}).get("socket_mode", True)),

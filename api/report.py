@@ -52,6 +52,7 @@ def build_report(c, payload, study=None):
     dia, fcu, fy = c["dia"], c["fcu"], c["fy"]
     bar_dia, bar_num = c["bar_dia"], c["bar_num"]
     stirrup_dia, stirrup_sp = c["stirrup_dia"], c["stirrup_sp"]
+    fyv = c.get("fyv", fy)
     set_ = payload.get("settings", {})
     proj = payload.get("project", {})
     from datetime import date
@@ -354,11 +355,27 @@ def build_report(c, payload, study=None):
     b.append(eq(f"Links (transverse reinforcement): Ø{_f(stirrup_dia, 0)} @ {_f(stirrup_sp, 0)} mm ≤ limit min(12Ø, D, 300) = {_f(sp_lim, 0)} mm"))
     b.append(verdict(st["stirrup"]["ok"], "Link spacing within the code limit." if st["stirrup"]["ok"] else
                      "Link spacing EXCEEDS the code limit - tighten links."))
-    asv_req = 0.4 * dia * stirrup_sp / (0.95 * fy)
+    # v3.2.6 Phase 1-w: the minimum-links requirement now uses the INDEPENDENT
+    # link yield f_yv (defaults to f_y - preserves v3.2.5); verdict dynamic.
+    asv_req = 0.4 * dia * stirrup_sp / (0.95 * fyv)
     asv_prov = 2 * math.pi * stirrup_dia ** 2 / 4
-    b.append(eq(f"Shear reinforcement: A<sub>sv</sub> ≥ 0.4·b<sub>v</sub>·s<sub>v</sub>/(0.95·f<sub>yv</sub>) = "
-                f"0.4 × {_f(dia, 0)} × {_f(stirrup_sp, 0)} / (0.95 × {_f(fy, 0)}) = <b>{_f(asv_req, 1)} mm²</b> ≤ "
-                f"2-leg Ø{_f(stirrup_dia, 0)} = {_f(asv_prov, 1)} mm² <b>OK</b> (nominal links govern)"))
+    _ml = st["shear"]
+    b.append(eq(f"Shear reinforcement: A<sub>sv,min</sub> = 0.4·D·s<sub>v</sub>/(0.95·f<sub>yv</sub>) = "
+                f"0.4 × {_f(dia, 0)} × {_f(stirrup_sp, 0)} / (0.95 × <b>{_f(fyv, 0)} MPa</b>) = <b>{_f(asv_req, 1)} mm²</b> vs "
+                f"2-leg Ø{_f(stirrup_dia, 0)} = {_f(asv_prov, 1)} mm² → <b>{'OK' if _ml['min_links_ok'] else 'FAIL'}</b> (nominal links govern)"
+                + ("" if _ml.get("recommendation") is None else f" → {_esc(_ml['recommendation'])}")))
+
+    # v3.2.6 Phase 1-w: EN 1536 minimum clear spacing of the cage
+    spc = st.get("spacing_en1536")
+    if spc is not None:
+        b.append(p("<b>4.3.1 Minimum clear spacing of the cage - EN 1536:2010+A1:2015 cl. 7.5.2.6 / 7.5.2.7</b>"))
+        b.append(eq(f"D<sub>ring</sub> = D − 2·cover − 2·Ø<sub>link</sub> − Ø<sub>bar</sub> = {_f(dia, 0)} − {_f(2 * pile.cover, 0)} − "
+                    f"{_f(2 * stirrup_dia, 0)} − {_f(bar_dia, 0)} = <b>{_f(spc['D_ring_mm'], 1)} mm</b>;  "
+                    f"s<sub>clear</sub> = π·D<sub>ring</sub>/n − Ø<sub>bar</sub> = <b>{_f(spc['s_clear_mm'], 1)} mm</b> vs "
+                    f"min = max(100 mm, 4·d<sub>agg</sub>) = <b>{_f(spc['limit_mm'], 0)} mm</b> (d<sub>agg</sub> = {_f(spc['d_agg_mm'], 0)} mm)"))
+        b.append(note(_esc(spc["note_80mm"]) + "."))
+        b.append(verdict(spc["ok"], "Cage clear spacing ADEQUATE for tremie concreting." if spc["ok"] else
+                     "Clear spacing BELOW the EN 1536 minimum - reduce the number of bars or increase the pile diameter."))
 
     # v3.2.4: activated BS 8110 Table 3.8 shear check + formal N-M ULS check
     sh = st["shear"]
@@ -372,9 +389,18 @@ def build_report(c, payload, study=None):
     b.append(eq(f"Links contribution v<sub>s</sub> = 0.87·f<sub>yv</sub>·A<sub>sv</sub>/(b<sub>v</sub>·s<sub>v</sub>) = {sh['vs_links_mpa']:.3f} N/mm²;  "
                 f"v ≤ v<sub>c</sub> + v<sub>s</sub> = <b>{sh['v_allow_mpa']:.3f}</b> and v ≤ v<sub>max</sub> = "
                 f"min(0.8√f<sub>cu</sub>, 5) = {_f(sh['v_max_mpa'], 2)} N/mm²"))
-    b.append(verdict(sh["ok"], "Concrete shear capacity ADEQUATE without relying on links." if sh["ok"] and sh["v_applied_mpa"] <= sh["vc_mpa"]
-                     else ("Concrete shear ADEQUATE (with links contribution)." if sh["ok"] else
-                           "Shear stress EXCEEDS capacity - reduce spacing / increase link diameter or section.")))
+    b.append(eq(f"f<sub>yv</sub> = <b>{_f(sh['fyv_mpa'], 0)} MPa</b> ({'= f<sub>y</sub> (default)' if abs(sh['fyv_mpa'] - fy) < 1e-9 else 'independent link steel'});  "
+                f"minimum links A<sub>sv,min</sub> = {_f(sh['asv_min_req_mm2'], 1)} mm² vs A<sub>sv</sub> provided = "
+                f"{_f(sh['asv_provided_mm2'], 1)} mm² → <b>{'OK' if sh['min_links_ok'] else 'FAIL'}</b>"))
+    if sh["ok"]:
+        _sh_txt = ("Concrete shear capacity ADEQUATE without relying on links." if sh["v_applied_mpa"] <= sh["vc_mpa"]
+                   else "Concrete shear ADEQUATE (with links contribution).")
+    elif not sh["min_links_ok"]:
+        _sh_txt = ("Minimum links FAIL - A<sub>sv</sub> provided is below the cl. 3.4.7.2 requirement"
+                   + (f"; {_esc(sh['recommendation'])}" if sh.get("recommendation") else "") + ".")
+    else:
+        _sh_txt = "Shear stress EXCEEDS capacity - reduce spacing / increase link diameter or section."
+    b.append(verdict(sh["ok"], _sh_txt))
 
     nm = st["nm_check"]
     b.append(p("<b>4.5 Combined ULS check - N–M interaction envelope</b> (formal check, v3.2.4):"))
@@ -501,6 +527,10 @@ def build_report(c, payload, study=None):
             b.append(eq(f"Neutral plane (conservative Phase-1 rule) = bottom of the deepest compressible layer = "
                         f"<b>{_f(dn['NP_depth_m'], 2)} m</b>;  <b>Q<sub>drag</sub> = Σ Q<sub>dnd</sub> = {_f(dn['Q_drag_kn'], 1)} kN</b> "
                         f"(perimeter π·D = {_f(dn['perimeter_m'], 3)} m)"))
+            if any(e["type"] == "rock" for e in dn["layers"]):
+                b.append(note("A <b>sound rock</b> layer is marked compressible: rock is not normally subject to "
+                              "downdrag - β = 0.30 is applied as the SILT-EQUIVALENT default (peer note); "
+                              "override per layer via <code>beta_dnd</code> if needed."))
             b.append(eq(f"Applied ONLY to the structural side:  §4.1 working stress uses N = P + Q<sub>drag</sub> = "
                         f"{_f(P + dn['Q_drag_kn'], 0)} kN (σ<sub>c</sub> = {st['working_stress_mpa']:.2f} MPa vs "
                         f"{_f(st['allowable_stress_mpa'], 1)} MPa allowable);  §4.5 N–M uses N = 1.5·(P + Q<sub>drag</sub>) = "
@@ -549,6 +579,9 @@ def build_report(c, payload, study=None):
         vrow("Axial utilization vs safe N", "≤ 100 %", f"{_f(100*st['utilization_vs_safe'], 1)} %", st["utilization_vs_safe"] <= 1.0),
         vrow("Min. reinforcement ratio", f"≥ {rho_min_ui:.2f} % (N–M verified)", f"{st['rho_prov_pct']:.3f} %", st["rho_ok"]),
         vrow("Concrete shear (Table 3.8)", f"≤ {st['shear']['v_allow_mpa']:.2f} MPa", f"{st['shear']['v_applied_mpa']:.2f} MPa", st["shear"]["ok"]),
+        vrow("EN 1536 clear spacing", f"≥ {_f(st['spacing_en1536']['limit_mm'], 0)} mm",
+             f"{_f(st['spacing_en1536']['s_clear_mm'], 1)} mm (d<sub>agg</sub> {_f(st['spacing_en1536']['d_agg_mm'], 0)} mm)",
+             st["spacing_en1536"]["ok"]),
         vrow("N–M interaction (ULS)", "inside envelope", f"M_u = {_f(st['nm_check']['Mu_comp_knm'], 0)} kN·m / cap "
              + (_f(st['nm_check']['M_cap_comp_knm'], 0) if st['nm_check']['M_cap_comp_knm'] is not None else "—") + " kN·m", st["nm_check"]["ok"]),
         vrow("Uplift steel", f"≥ {_f(st['as_uplift_req_mm2'], 0)} mm²" if T > 0 else "—",
@@ -570,6 +603,7 @@ def build_report(c, payload, study=None):
     all_ok = g["FoS"] >= fos_req and (T <= 0 or g["FoS_tension"] >= fos_t_req) and st["concrete_stress_ok"] \
         and st["utilization_vs_safe"] <= 1.0 and st["rho_ok"] and st["stirrup"]["ok"] \
         and st["shear"]["ok"] and st["nm_check"]["ok"] and (T <= 0 or st["uplift_ok"]) \
+        and st["spacing_en1536"]["ok"] \
         and st["crack"].get("ok") is not False \
         and (st.get("slender") is None or st["slender"].get("ok") is not False)
     overall = ("ADEQUATE" if all_ok else "NOT ADEQUATE - see failed checks")

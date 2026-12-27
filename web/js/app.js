@@ -99,7 +99,8 @@ function collectPayload() {
                 exposed_length_m: num("geo-exposed"), scour_depth_m: num("geo-scour") },
     loads: { vertical: num("load-vertical"), tension: num("load-tension"), horizontal: num("load-horizontal") },
     reinf: { bar_dia: num("reinf-bar-dia"), num_bars: num("reinf-num"),
-             stirrup_dia: num("reinf-stirrup-dia"), stirrup_sp: num("reinf-stirrup-sp") },
+             stirrup_dia: num("reinf-stirrup-dia"), stirrup_sp: num("reinf-stirrup-sp"),
+             fyv: $("reinf-fyv").value ? parseFloat($("reinf-fyv").value) : null },
     settings: { fcu: num("conc-fcu"), fy: num("conc-fy"), fos_geotech: num("set-fos"),
                 nh: num("set-nh"), rho_min: num("set-rho"), socket_mode: $("set-socket").checked,
                 gulf_lateral: $("set-gulf").checked,
@@ -112,6 +113,7 @@ function collectPayload() {
                 slenderness_check: $("set-slender").checked,
                 downdrag_check: $("set-downdrag").checked,
                 downdrag_beta_method: $("set-downdrag-beta").checked,
+                d_agg_mm: num("set-d-agg"),
                 crack_limit_mm: num("set-crack-limit"),
                 quc_unit: $("set-quc-unit").value, quc_toe: num("set-quc-toe"),
                 rock_method: $("set-rock-method").value },
@@ -133,6 +135,7 @@ function applyPayload(p) {
   const r = p.reinf || {};
   $("reinf-bar-dia").value = r.bar_dia ?? 16; $("reinf-num").value = r.num_bars ?? 10;
   $("reinf-stirrup-dia").value = r.stirrup_dia ?? 8; $("reinf-stirrup-sp").value = r.stirrup_sp ?? 150;
+  $("reinf-fyv").value = r.fyv ?? "";
   const s = p.settings || {};
   $("set-fos").value = s.fos_geotech ?? 2.5; $("set-nh").value = s.nh ?? 5;
   $("set-rho").value = s.rho_min ?? 0.4; $("set-socket").checked = !!s.socket_mode;
@@ -146,6 +149,7 @@ function applyPayload(p) {
   $("set-slender").checked = s.slenderness_check ?? false;
   $("set-downdrag").checked = s.downdrag_check ?? false;
   $("set-downdrag-beta").checked = s.downdrag_beta_method ?? false;
+  $("set-d-agg").value = s.d_agg_mm ?? 20;
   $("set-crack-limit").value = String(s.crack_limit_mm ?? 0.30);
   $("set-quc-unit").value = s.quc_unit ?? "MPa"; $("set-quc-toe").value = s.quc_toe ?? 0;
   $("set-rock-method").value = s.rock_method ?? "min_all";
@@ -159,12 +163,13 @@ const SAMPLE = {
   geometry: { dia: 600, length: 8.0, cut_off: 0, ground: 0, gwt: -1.9, cover: 75,
               exposed_length_m: 0, scour_depth_m: 0 },
   loads: { vertical: 1800, tension: 294, horizontal: 0 },
-  reinf: { bar_dia: 16, num_bars: 10, stirrup_dia: 8, stirrup_sp: 150 },
+  reinf: { bar_dia: 16, num_bars: 10, stirrup_dia: 8, stirrup_sp: 150, fyv: null },
   settings: { fcu: 40, fy: 460, fos_geotech: 2.5, nh: 5, rho_min: 0.4, socket_mode: true, gulf_lateral: false,
               head_type: "fixed",
               uplift_upgrades: false, gamma_concrete: 24, xi_sand: 0.75, xi_clay: 1.0, tau_cone: 0,
               slenderness_check: false,
               downdrag_check: false, downdrag_beta_method: false,
+              d_agg_mm: 20,
               crack_limit_mm: 0.30,
               quc_unit: "MPa", quc_toe: 1.59, rock_method: "min_all" },
   layers: [
@@ -184,13 +189,15 @@ function exportProject() {
     loads: { p_vertical: p.loads.vertical, p_tension: p.loads.tension, p_horizontal: p.loads.horizontal,
              allowable_deflection: 25, fcu: p.settings.fcu, fy: p.settings.fy },
     reinf: { bar_dia: p.reinf.bar_dia, bar_num: p.reinf.num_bars,
-             stirrup_dia: p.reinf.stirrup_dia, stirrup_sp: p.reinf.stirrup_sp },
+             stirrup_dia: p.reinf.stirrup_dia, stirrup_sp: p.reinf.stirrup_sp,
+             fyv: p.reinf.fyv ?? null },
     settings: { socket_mode: p.settings.socket_mode, fos_geotech: p.settings.fos_geotech,
                 gulf_lateral: p.settings.gulf_lateral, head_type: p.settings.head_type,
                 uplift_upgrades: p.settings.uplift_upgrades, gamma_concrete: p.settings.gamma_concrete,
                 xi_sand: p.settings.xi_sand, xi_clay: p.settings.xi_clay, tau_cone: p.settings.tau_cone,
                 slenderness_check: p.settings.slenderness_check,
                 downdrag_check: p.settings.downdrag_check, downdrag_beta_method: p.settings.downdrag_beta_method,
+                d_agg_mm: p.settings.d_agg_mm ?? 20,
                 crack_limit_mm: p.settings.crack_limit_mm,
                 nh: p.settings.nh, rho_min: p.settings.rho_min, quc_unit: p.settings.quc_unit,
                 rock_method_ui: METHOD_TO_FILE[p.settings.rock_method] || "Comparative - minimum of all (Excel)",
@@ -221,7 +228,8 @@ function importProject(file) {
                     exposed_length_m: d.geometry?.exposed_length_m, scour_depth_m: d.geometry?.scour_depth_m },
         loads: { vertical: d.loads?.p_vertical, tension: d.loads?.p_tension, horizontal: d.loads?.p_horizontal },
         reinf: { bar_dia: d.reinf?.bar_dia, num_bars: d.reinf?.bar_num,
-                 stirrup_dia: d.reinf?.stirrup_dia, stirrup_sp: d.reinf?.stirrup_sp },
+                 stirrup_dia: d.reinf?.stirrup_dia, stirrup_sp: d.reinf?.stirrup_sp,
+                 fyv: d.reinf?.fyv ?? null },
         settings: { fcu: d.loads?.fcu, fy: d.loads?.fy, fos_geotech: d.settings?.fos_geotech,
                     nh: d.settings?.nh, rho_min: d.settings?.rho_min, socket_mode: d.settings?.socket_mode,
                     gulf_lateral: d.settings?.gulf_lateral, head_type: d.settings?.head_type,
@@ -230,6 +238,7 @@ function importProject(file) {
                     slenderness_check: d.settings?.slenderness_check,
                     downdrag_check: d.settings?.downdrag_check,
                     downdrag_beta_method: d.settings?.downdrag_beta_method,
+                    d_agg_mm: d.settings?.d_agg_mm ?? 20,
                     crack_limit_mm: d.settings?.crack_limit_mm,
                     quc_unit: d.settings?.quc_unit, quc_toe: d.settings?.quc_toe,
                     rock_method: METHOD_FROM_FILE[d.settings?.rock_method_ui] || "min_all" },
