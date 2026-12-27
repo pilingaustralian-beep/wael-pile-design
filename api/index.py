@@ -51,7 +51,7 @@ from structural import (
 from reese_matlock import moment_and_distribution, head_moment_coef
 
 ENGINE_VERSION = "v2.7"
-WEB_VERSION = "v3.2.6"
+WEB_VERSION = "v3.3.0"
 KN_PER_TON = 9.80665
 
 # ---- translations of engine-emitted strings (engine internals stay untouched) ----
