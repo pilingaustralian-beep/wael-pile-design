@@ -1,53 +1,43 @@
-# Pile Design Suite Pro
+# Pile Design Suite Pro — خوازيق
 
-Interactive geotechnical + structural design tool for **bored piles**, built with Streamlit.
-Developed by **Eng. Wael Radwan** (v2.5).
+Interactive geotechnical + structural design tool for **bored piles**
+(borehole breaker: bearing, settlement, lateral analysis, structural checks,
+length study, printable report). Production version **v3.3.0** (Phase 1,
+items 1-a..1-w, approved).
 
-## Features
+Developed by **Eng. Wael Radwan**.
 
-- **Geotechnical capacity** (layered soil: sand / clay / rock)
-  - Shaft friction: sand (Ks x sigma_v' x tan(delta), critical-depth cap), clay (alpha x Cu),
-    rock sockets via **Rosenberg & Journeaux**, **Williams & Pells**, or simple adhesion,
-    with RQD reduction.
-  - Toe bearing: Nq (sand), Nc x Cu (clay), Ncr x quc scaled by RQD (rock).
-  - Groundwater table effects on effective stress.
-  - **Compression AND uplift (tension)** capacity, with actual FoS against applied loads.
-- **Settlement** (serviceability): elastic shortening + tip + shaft contributions,
-  using per-zone Es (socket-aware).
-- **Lateral analysis**: Simplified (Reese-Matlock coefficients) or Numerical
-  (Finite Difference with P-Delta), moment / shear / deflection diagrams.
-- **Structural checks (BS 8110 style)**: working stress, ultimate axial capacity,
-  N-M interaction diagram, min/max reinforcement, stirrup spacing, shear, crack width,
-  and **uplift reinforcement (As_req = T x 2.0 / (0.85 fy))**.
-- **Borehole import wizard** (Excel), soil library, socket analysis mode,
-  project save/load as JSON, printable report.
+## Architecture (single source of truth)
 
-## Run locally
+| Path | What it is | Runs where |
+|---|---|---|
+| `web/` | English light-theme static frontend | Vercel (static) |
+| `api/` | FastAPI serverless function + calculation engine | Vercel (Python) |
+| `docs/` | Deployment guide and documentation | — |
+
+The calculation engine lives **only inside `api/`** (`inputs.py`,
+`geotechnical_pro.py`, `structural.py`, `reese_matlock.py`, `utils.py`,
+`report.py`, entry point `index.py`). There are no duplicate engine copies
+anywhere else in the repository.
+
+> The pre-v3.0 Streamlit suite (`app.py` + root engine copies, v2.5-era) was
+> removed from the working tree in the legacy cleanup commit. It remains
+> retrievable forever from git history, e.g.
+> `git show v3.2.5-stable-baseline:app.py`.
+
+## Local development
 
 ```bash
-pip install -r requirements.txt
-streamlit run app.py
+# API (from repo root)
+cd api && uvicorn index:app --port 8077
+# Static frontend (second terminal)
+python -m http.server 8078 --directory web
+# open http://127.0.0.1:8078/?api=http://127.0.0.1:8077
 ```
 
-(or use `Run_App.bat` on Windows)
-
-## Input notes
-
-- Rock UCS (`Phi/Cu/quc` column for rock layers) units are selected in the sidebar
-  (**MPa** default — matches the built-in library; kPa or kg/cm² also supported).
-- Minimum reinforcement ratio is user-settable (BS 8110 absolute minimum 0.4%;
-  Abu Dhabi practice for Ø600 piles with fy = 460 commonly requires 0.8%).
-- Uplift load: enter the service tension load (kN); required geotech FoS on tension
-  = FoS_geo x 1.5. Leave 0 if the pile carries no uplift.
-
-## Version history
-
-- **v2.5** — uplift load input + tension FoS / uplift-steel checks in analysis and report;
-  rock UCS unit selector (MPa / kPa / kg/cm²); configurable min reinforcement ratio;
-  per-zone settlement moduli; settlement s3 unit-bug fix; Williams & Pells method fix;
-  actual FoS against applied tension load.
-- **v2.4** — multi rock-socket methods (Adhesion / Williams-Pells / Rosenberg-Journeaux).
-- **v2.3.x** — P-Delta lateral analysis, crack-width check, settlement improvements.
+API contract: `POST /api/index` with
+`{"action": "calculate" | "length_study", "payload": {...}}`. See
+`docs/DEPLOY_VERCEL.md` for deployment and parity-gate details.
 
 ## Disclaimer
 
