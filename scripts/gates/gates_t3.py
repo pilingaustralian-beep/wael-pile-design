@@ -268,6 +268,23 @@ def extra_fd_linear():
          ok, f"Mmax={lat.get('Mmax', 0):.1f} kNm y0={lat.get('y0_mm', 0):.2f}mm")
 
 
+def extra_unknown_mode():
+    """Regression: unknown lateral_method must NOT crash _compute_all.
+
+    Live production catch (HTTP 500): the unknown-mode branch never assigned
+    Mmax -> UnboundLocalError at the min-reinforcement check. Gate: graceful
+    'unavailable' lateral + explicit error note + axial results intact.
+    """
+    resp = index._compute_all(with_settings(P1, lateral_method="bogus_mode"))
+    lat = resp["lateral"]
+    axial_ok = resp["geo"]["Qu"] > 0 and resp["structural"]["N_ult_kn"] > 0
+    ok = (lat.get("method") == "unavailable"
+          and "unknown lateral_method" in str(lat.get("error", ""))
+          and axial_ok)
+    gate("X", "unknown lateral_method: graceful fallback, no 500 crash",
+         ok, f"method={lat.get('method')} error_note={str(lat.get('error'))[:45]} Qu={resp['geo']['Qu']:.1f} kN")
+
+
 def main():
     print("=== T3 gates (g1..g9 + extras) ===")
     g1()
@@ -281,6 +298,7 @@ def main():
     g9()
     extra_kpy_table()
     extra_fd_linear()
+    extra_unknown_mode()
     failed = [r for r in RESULTS if not r[2]]
     print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} gates passed")
     if failed:

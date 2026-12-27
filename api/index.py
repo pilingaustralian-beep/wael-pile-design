@@ -380,6 +380,9 @@ def _compute_all(payload: dict) -> dict:
         lateral_method = "reese_matlock"
         lateral = {"method": "unavailable", "Mmax": 0.0, "curve": [],
                    "error": "unknown lateral_method - fell back to reese_matlock"}
+        Mmax = 0.0  # unknown-mode crash fix: Mmax was never assigned here ->
+                    # UnboundLocalError -> HTTP 500 (caught by the live
+                    # production check, same class as the numpy-trapz catch)
     elif lateral_method == "fd_linear":
         try:
             lateral = py_bridge.run_fd_linear(layers, pile, loads, options)
