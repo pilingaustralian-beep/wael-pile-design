@@ -121,6 +121,28 @@
             <option value="free">Free head (single standalone pile)</option>
           </select>
         </label>
+        <label class="span2">Lateral analysis method
+          <select id="set-lateral-method">
+            <option value="reese_matlock" selected>Reese–Matlock simplified (n_h — default, v3.3.0 baseline)</option>
+            <option value="fd_linear">Linear multi-layer FD (k<sub>py</sub>·z sand / Vesic clay-rock)</option>
+            <option value="py_nonlinear">Nonlinear p–y (API sand / Matlock / Welch &amp; Reese / Vesic rock)</option>
+          </select>
+        </label>
+        <div id="py-advanced" hidden>
+          <label class="check"><input id="set-py-cyclic" type="checkbox"> Cyclic p–y (A = 0.9 everywhere — offshore/looped loading; default static A = max(3 − 0.8·z/D, 0.9))</label>
+          <p class="hint">Nonlinear p–y: SLS pass at (H<sub>design</sub>, P·e) gives y<sub>0</sub> &amp; the crack moment;
+          ULS pass at (1.5·H<sub>design</sub>, 1.5·P·e) gives M<sub>u</sub>, V<sub>u</sub> directly (soil softening makes
+          M(1.5H) ≥ 1.5·M(H) — never scale service moments by 1.5). Uplift with a real H runs a clean pass at
+          (1.5·H, 0) free of the 3%·P / P·e allowances. H<sub>design</sub> = max(H, 3%·P) in both FD modes.</p>
+          <p class="hint">Sand k<sub>py</sub> defaults to the API RP 2A initial-subgrade curve interpolated on φ′
+          (anchors: submerged 5.4 / 16.3 / 34 MN/m³ at 29° / 32° / 36°, above-water 6.8 / 24.4 / 61 — conservative
+          side; override per layer below). Clay ε<sub>50</sub> &amp; J = 0.5 auto-derive from c<sub>u</sub>;
+          c<sub>u</sub> ≤ 96 kPa → Matlock (1/3 exponent), above → Welch &amp; Reese (1/4). Rock stays a LINEAR
+          Vesic spring k<sub>1</sub> = 0.65/(1−ν<sub>r</sub>²)·(E<sub>m</sub>D⁴/EI)<sup>1/12</sup>·E<sub>m</sub> (ν<sub>r</sub> = 0.25),
+          p = k<sub>1</sub>·y [kN/m] — a text warning fires if the reaction passes the Reese (1997) estimate
+          p<sub>ur</sub> = min(α<sub>r</sub>·q<sub>uc</sub>·D·(1+1.4·z<sub>r</sub>/D), 5.2·α<sub>r</sub>·q<sub>uc</sub>·D),
+          α<sub>r</sub> = 1 − (2/3)·RQD (α<sub>r</sub> DECREASES with RQD: 1/3 at RQD 100%, 1.0 at RQD 0 — published direction).</p>
+        </div>
         <label class="check"><input id="set-socket" type="checkbox" checked> Socket analysis mode (ignore skin friction above rock)</label>
         <label class="check"><input id="set-gulf" type="checkbox"> Gulf practice lateral moment (add P/75 out-of-plumb to H)</label>
         <label class="check"><input id="set-uplift" type="checkbox"> Uplift upgrades (Phase 1-b): ξ reduction, breakout cone, K<sub>r</sub>, 0.9·W′, T·e</label>
@@ -226,6 +248,21 @@
         </table>
       </div>
       <p class="hint">Rock rows: <b>φ/Cu/UCS</b> holds the UCS (in the selected unit) and <b>α rock</b> the friction reduction factor.</p>
+      <div id="py-overrides-card" hidden>
+        <h3 style="margin:14px 0 4px;font-size:14px;">p–y per-layer overrides (optional — blank = auto)</h3>
+        <div class="table-scroll">
+          <table class="layers-table" id="py-overrides-table">
+            <thead>
+              <tr><th>Layer</th><th title="Sand: initial subgrade modulus [MN/m³]; blank = API RP 2A table on φ′">k<sub>py</sub>&nbsp;(MN/m³)</th>
+                  <th title="Clay: strain at 50% stress; blank = c_u band table">ε<sub>50</sub></th>
+                  <th title="Clay: p_u slope factor; blank = 0.5">J</th>
+                  <th title="Clay: curve model; auto = Matlock ≤ 96 kPa, Welch &amp; Reese above">Clay model</th></tr>
+            </thead>
+            <tbody id="py-overrides-body"></tbody>
+          </table>
+        </div>
+        <p class="hint">Applies only in the two FD modes. After Calculate, the auto-derived values the engine used are shown under the lateral results.</p>
+      </div>
       <div class="row-actions">
         <button id="btn-sample" class="btn ghost" type="button">Load sample (verified case)</button>
         <button id="btn-export" class="btn ghost" type="button">Export JSON</button>
@@ -300,8 +337,12 @@
       </section>
 
       <section class="card">
-        <h2>Lateral Response (Reese–Matlock)</h2>
+        <div class="card-head">
+          <h2 id="lateral-title">Lateral Response (Reese–Matlock)</h2>
+        </div>
+        <div id="lateral-status"></div>
         <div id="moment-chart"></div>
+        <div id="py-charts" hidden></div>
         <details class="guide">
           <summary>ⓘ Numeric table — moment, shear &amp; deflection vs depth</summary>
           <div class="guide-body"><div id="moment-table"></div></div>

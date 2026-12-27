@@ -153,7 +153,14 @@ input[type="number"] { font-family: var(--mono); font-weight: 500; }
 }
 .banner.pass { background: var(--green-soft); color: var(--green); border: 1px solid #bfe6cc; }
 .banner.fail { background: var(--red-soft); color: var(--red); border: 1px solid #f2c1c1; }
+.banner.warnpy { background: var(--amber-soft); color: var(--amber); border: 1px solid #f0dfc0; }
 .banner .sub { font-weight: 500; font-size: 12.5px; opacity: .85; }
+#lateral-status { margin-bottom: 10px; }
+#lateral-status .banner { display: block; margin-bottom: 8px; }
+#py-charts > div { margin-bottom: 6px; }
+.dim { color: var(--dim); font-weight: 500; }
+#py-overrides-card h3 { font-weight: 700; }
+#py-overrides-table input, #py-overrides-table select { min-width: 90px; }
 
 /* ---------- KPI cards ---------- */
 .kpi-grid {

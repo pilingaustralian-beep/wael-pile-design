@@ -49,7 +49,8 @@ function badge(pass) {
 function blankLayer(type = "clay") {
   const base = { name: "Layer", type, top: 0, bottom: 5, gamma: 18, strength: 60,
                  coef: 0.65, es: 18000, alpha_rock: null, rqd: null,
-                 compressible: false, beta_dnd: null };
+                 compressible: false, beta_dnd: null,
+                 k_py: null, eps50: null, J: null, clay_model: "auto" };
   if (type === "sand") Object.assign(base, { gamma: 17, strength: 30, coef: 50, es: 15000 });
   if (type === "rock") Object.assign(base, { gamma: 24, strength: 5, coef: 30, es: 200000, alpha_rock: 0.4, rqd: 0.9 });
   return base;
@@ -88,6 +89,46 @@ function renderLayers() {
   body.querySelectorAll(".del").forEach(el => {
     el.addEventListener("click", () => { layers.splice(+el.dataset.del, 1); renderLayers(); scheduleStudyRefresh(); });
   });
+  renderPyOverrides();
+}
+
+/* --------------------------------------- p-y overrides + method UI (T3) ---- */
+function updatePyUI() {
+  const fd = $("set-lateral-method").value !== "reese_matlock";
+  $("py-advanced").hidden = !fd;
+  $("py-overrides-card").hidden = !fd;
+}
+
+function renderPyOverrides() {
+  const body = $("py-overrides-body");
+  if (!body) return;
+  body.innerHTML = "";
+  layers.forEach((lyr, i) => {
+    const isSand = lyr.type === "sand", isClay = lyr.type === "clay";
+    const numPy = (key, step) =>
+      `<input type="number" step="${step}" value="${lyr[key] ?? ""}" data-i="${i}" data-k="${key}" placeholder="auto">`;
+    const dim = `<span class="dim">—</span>`;
+    const tr_html = `<td class="name-cell">${lyr.name} <small>(${TYPE_EN[lyr.type]})</small></td>` +
+      `<td>${isSand ? numPy("k_py", "0.5") : dim}</td>` +
+      `<td>${isClay ? numPy("eps50", "0.001") : dim}</td>` +
+      `<td>${isClay ? numPy("J", "0.05") : dim}</td>` +
+      `<td>${isClay ? `<select data-i="${i}" data-k="clay_model">
+          ${["auto", "matlock", "welch_reese"].map(m =>
+            `<option value="${m}" ${(lyr.clay_model || "auto") === m ? "selected" : ""}>${m === "auto" ? "auto (c_u rule)" : m === "matlock" ? "Matlock (1/3)" : "Welch & Reese (1/4)"}</option>`).join("")}
+        </select>` : dim}</td>`;
+    const tr = document.createElement("tr");
+    tr.innerHTML = tr_html;
+    body.appendChild(tr);
+  });
+  body.querySelectorAll("input, select").forEach(el => {
+    el.addEventListener("change", () => {
+      const i = +el.dataset.i, k = el.dataset.k;
+      let v = el.value;
+      if (k === "clay_model") { layers[i][k] = v; return; }
+      v = v === "" ? null : parseFloat(v);
+      layers[i][k] = v;
+    });
+  });
 }
 
 /* ------------------------------------------------------------- payload ---- */
@@ -116,7 +157,9 @@ function collectPayload() {
                 d_agg_mm: num("set-d-agg"),
                 crack_limit_mm: num("set-crack-limit"),
                 quc_unit: $("set-quc-unit").value, quc_toe: num("set-quc-toe"),
-                rock_method: $("set-rock-method").value },
+                rock_method: $("set-rock-method").value,
+                lateral_method: $("set-lateral-method").value,
+                py_cyclic: $("set-py-cyclic").checked },
     layers: layers.map(l => ({ ...l })),
   };
 }
@@ -153,8 +196,11 @@ function applyPayload(p) {
   $("set-crack-limit").value = String(s.crack_limit_mm ?? 0.30);
   $("set-quc-unit").value = s.quc_unit ?? "MPa"; $("set-quc-toe").value = s.quc_toe ?? 0;
   $("set-rock-method").value = s.rock_method ?? "min_all";
+  $("set-lateral-method").value = s.lateral_method ?? "reese_matlock";
+  $("set-py-cyclic").checked = !!s.py_cyclic;
   layers = (p.layers || []).map(l => ({ ...l }));
   renderLayers();
+  updatePyUI();
 }
 
 /* ------------------------------------------------- sample / import / export ---- */
@@ -173,9 +219,9 @@ const SAMPLE = {
               crack_limit_mm: 0.30,
               quc_unit: "MPa", quc_toe: 1.59, rock_method: "min_all" },
   layers: [
-    { name: "Sandy Fill", type: "sand", top: 0, bottom: 2, gamma: 17, strength: 28, coef: 50, es: 15000, alpha_rock: null, rqd: null, compressible: false, beta_dnd: null },
-    { name: "Firm Clay", type: "clay", top: 2, bottom: 5.2, gamma: 18, strength: 60, coef: 0.65, es: 18000, alpha_rock: null, rqd: null, compressible: false, beta_dnd: null },
-    { name: "Weak Rock (Socket)", type: "rock", top: 5.2, bottom: 12, gamma: 24, strength: 1.5, coef: 30, es: 200000, alpha_rock: 0.4, rqd: 0.9, compressible: false, beta_dnd: null },
+    { name: "Sandy Fill", type: "sand", top: 0, bottom: 2, gamma: 17, strength: 28, coef: 50, es: 15000, alpha_rock: null, rqd: null, compressible: false, beta_dnd: null, k_py: null, eps50: null, J: null, clay_model: "auto" },
+    { name: "Firm Clay", type: "clay", top: 2, bottom: 5.2, gamma: 18, strength: 60, coef: 0.65, es: 18000, alpha_rock: null, rqd: null, compressible: false, beta_dnd: null, k_py: null, eps50: null, J: null, clay_model: "auto" },
+    { name: "Weak Rock (Socket)", type: "rock", top: 5.2, bottom: 12, gamma: 24, strength: 1.5, coef: 30, es: 200000, alpha_rock: 0.4, rqd: 0.9, compressible: false, beta_dnd: null, k_py: null, eps50: null, J: null, clay_model: "auto" },
   ],
 };
 
@@ -201,12 +247,15 @@ function exportProject() {
                 crack_limit_mm: p.settings.crack_limit_mm,
                 nh: p.settings.nh, rho_min: p.settings.rho_min, quc_unit: p.settings.quc_unit,
                 rock_method_ui: METHOD_TO_FILE[p.settings.rock_method] || "Comparative - minimum of all (Excel)",
+                lateral_method: p.settings.lateral_method, py_cyclic: !!p.settings.py_cyclic,
                 quc_toe: p.settings.quc_toe, force_unit: "طن (t)" },
     layers: p.layers.map(l => ({ Name: l.name, Type: TYPE_TO_FILE[l.type] || "رمل",
       "Top Depth": l.top, "Bottom Depth": l.bottom, Gamma: l.gamma,
       "Phi/Cu/quc": l.strength, "Nq/Alpha/Nc": l.coef, Es: l.es,
       alpha_rock: l.alpha_rock, RQD: l.rqd,
-      compressible: !!l.compressible, beta_dnd: l.beta_dnd ?? null })),
+      compressible: !!l.compressible, beta_dnd: l.beta_dnd ?? null,
+      k_py: l.k_py ?? null, eps50: l.eps50 ?? null, J: l.J ?? null,
+      clay_model: l.clay_model || "auto" })),
   };
   const blob = new Blob([JSON.stringify(doc, null, 2)], { type: "application/json" });
   const a = document.createElement("a");
@@ -246,7 +295,9 @@ function importProject(file) {
           top: l["Top Depth"], bottom: l["Bottom Depth"], gamma: l.Gamma,
           strength: l["Phi/Cu/quc"], coef: l["Nq/Alpha/Nc"], es: l.Es,
           alpha_rock: l.alpha_rock ?? null, rqd: l.RQD ?? null,
-          compressible: !!l.compressible, beta_dnd: l.beta_dnd ?? null })),
+          compressible: !!l.compressible, beta_dnd: l.beta_dnd ?? null,
+          k_py: l.k_py ?? null, eps50: l.eps50 ?? null, J: l.J ?? null,
+          clay_model: l.clay_model || "auto" })),
       });
       setStatusNote("Project imported: " + (d.project?.name || file.name));
     } catch (err) {
@@ -374,6 +425,17 @@ function renderResults(d) {
 
 function renderStructural(d) {
   const s = d.structural, g = d.geotech;
+  const lat = d.lateral || {};
+  const latMethod = (lat.method && lat.method !== "unavailable") ? lat.method : null;
+  let latRow;
+  if (latMethod && lat.Mu_max_kNm !== undefined) {
+    latRow = [`Max moment (lateral, nonlinear p–y)`,
+              `M_u = ${fmt(lat.Mu_max_kNm, 1)} kN·m (ULS pass) · M_service = ${fmt(lat.M_service_kNm, 1)} kN·m (SLS pass, crack check)`, null];
+  } else if (latMethod) {
+    latRow = [`Max moment (lateral, ${latMethod})`, `Mmax = ${fmt(s.Mmax_knm, 1)} kN·m`, null];
+  } else {
+    latRow = ["Max moment (lateral, Reese–Matlock)", `Mmax = ${fmt(s.Mmax_knm, 1)} kN·m`, null];
+  }
   const rows = [
     ["Concrete working stress", `${s.working_stress_mpa.toFixed(2)} MPa / allowable ${s.allowable_stress_mpa.toFixed(2)} MPa`, s.concrete_stress_ok],
     ["Axial capacity N (BS 8110 Eq 38: 0.4fcu·Ac,net + 0.8fy·As)", `N_ult = ${fmt(s.N_ult_kn, 0)} kN · N_safe = ${fmt(s.N_safe_kn, 0)} kN (FoS 1.5)`, null],
@@ -381,7 +443,7 @@ function renderStructural(d) {
     ["Min reinforcement ratio (baseline 0.4% + calculated)", `ρ provided ${s.rho_prov_pct.toFixed(2)} % · required ${s.rho_req_pct.toFixed(2)} %`, s.rho_ok],
     ["Uplift steel As_req (FoS 2.0, 0.85fy)", `${fmt(s.as_uplift_req_mm2, 0)} mm² required · provided ${fmt(s.Asc_mm2, 0)} mm²`, s.uplift_ok],
     ["Stirrups", `spacing ${s.stirrup.spacing_mm} mm · limit ${s.stirrup.limit_mm} mm`, s.stirrup.ok],
-    ["Max moment (lateral, Reese–Matlock)", `Mmax = ${fmt(s.Mmax_knm, 1)} kN·m`, null],
+    latRow,
     ["Working load vs allowable (geotech)", `${fmtForce(g.Qall === 0 ? 0 : num("load-vertical"), 1)} applied vs ${fmtForce(g.Qall, 1)} allowable`, g.FoS_pass],
   ];
   $("structural-table").innerHTML = `<table class="data-table"><tbody>` + rows.map(r =>
@@ -480,13 +542,23 @@ function drawCharts(d) {
       yaxis: { ...PLOT_LAYOUT.yaxis, title: { text: "Axial load N (kN)" } },
       legend: { orientation: "h", y: -0.25 } }, { responsive: true });
 
-  // moment + shear vs depth
-  if (d.lateral?.curve?.length) {
-    const z = d.lateral.curve.map(c => c[0]);
+  // lateral method status (badge + warnings) — T3
+  renderLateralStatus(d.lateral || {});
+
+  // lateral curves: legacy M/V chart for linear modes, 4-curve block for p–y
+  const lat = d.lateral || {};
+  const pyMode = !!(lat.method && lat.method.startsWith("Nonlinear"));
+  $("moment-chart").hidden = pyMode;
+  $("py-charts").hidden = !pyMode;
+  if (pyMode && (lat.curve_sls?.length || lat.curve_uls?.length)) {
+    drawPyCharts(lat);
+    buildPyTable(lat);
+  } else if (!pyMode && lat.curve?.length) {
+    const z = lat.curve.map(c => c[0]);
     Plotly.react("moment-chart", [
-      { x: d.lateral.curve.map(c => c[1]), y: z, mode: "lines", name: "M_u envelope (kN·m)",
+      { x: lat.curve.map(c => c[1]), y: z, mode: "lines", name: "M_u envelope (kN·m)",
         line: { color: "#dc2626", width: 2.5 } },
-      { x: d.lateral.curve.map(c => c[3]), y: z, mode: "lines", name: "Shear (kN)", yaxis: "y2",
+      { x: lat.curve.map(c => c[3]), y: z, mode: "lines", name: "Shear (kN)", yaxis: "y2",
         line: { color: "#2563eb", width: 2, dash: "dot" } },
     ], { ...PLOT_LAYOUT, height: 340,
         xaxis: { ...PLOT_LAYOUT.xaxis, title: { text: "Value" } },
@@ -496,10 +568,99 @@ function drawCharts(d) {
     // v3.2.2: numeric table restored under the chart (same values as the report §4.2)
     $("moment-table").innerHTML = `<table class="data-table"><thead><tr>
         <th>Depth x (m)</th><th>M (kN·m)</th><th>Deflection y (mm)</th><th>Shear V (kN)</th></tr></thead><tbody>` +
-      d.lateral.curve.map(c => `<tr><td class="num">${c[0].toFixed(2)}</td><td class="num">${c[1].toFixed(1)}</td>
+      lat.curve.map(c => `<tr><td class="num">${c[0].toFixed(2)}</td><td class="num">${c[1].toFixed(1)}</td>
         <td class="num">${c[2].toFixed(2)}</td><td class="num">${c[3].toFixed(1)}</td></tr>`).join("") +
       `</tbody></table>`;
   }
+}
+
+/* ------------------------------------------------- lateral T3 renderers ---- */
+function renderLateralStatus(lat) {
+  const el = $("lateral-status");
+  const titleEl = $("lateral-title");
+  if (!lat.method || lat.method === "unavailable") {
+    titleEl.textContent = "Lateral Response";
+    el.innerHTML = lat.error ? `<div class="banner fail">⚠ Lateral analysis unavailable: ${lat.error}</div>` : "";
+    return;
+  }
+  const pyMode = lat.method.startsWith("Nonlinear");
+  titleEl.textContent = pyMode ? "Lateral Response (Nonlinear p–y)" : `Lateral Response (${lat.method})`;
+  if (lat.converged_sls === undefined) {          // legacy linear mode
+    el.innerHTML = `<div class="banner pass">✓ ${lat.method}
+      <span class="sub">linear superposition ULS${lat.H_design_kN != null ? ` · H_design = ${fmt(lat.H_design_kN, 1)} kN` : ""}</span></div>`;
+  } else {
+    const ok = !!lat.converged_sls && !!lat.converged_uls;
+    const bits = [];
+    if (lat.H_design_kN != null) bits.push(`H_design = ${fmt(lat.H_design_kN, 1)} kN` +
+      (lat.H_uls_kN != null ? ` → H_uls = ${fmt(lat.H_uls_kN, 1)} kN` : ""));
+    if (lat.y0_mm != null) bits.push(`y₀ = ${fmt(lat.y0_mm, 2)} mm`);
+    if (lat.Mu_max_kNm != null) bits.push(`M_u = ${fmt(lat.Mu_max_kNm, 1)} kN·m`);
+    if (lat.Vu_max_kN != null) bits.push(`V_u = ${fmt(lat.Vu_max_kN, 1)} kN`);
+    el.innerHTML =
+      `<div class="banner ${ok ? "pass" : "fail"}">${ok ? "✓ CONVERGED" : "⚠ NOT CONVERGED — results indicative only"} · ${lat.method}
+        <span class="sub">SLS pass: ${lat.iterations_sls} it (|Δy|/y ≤ ${Number(lat.max_rel_sls ?? 0).toExponential(1)}) ·
+        ULS pass: ${lat.iterations_uls} it${bits.length ? " · " + bits.join(" · ") : ""}</span></div>` +
+      (lat.converged_clean === false
+        ? `<div class="banner fail">⚠ Uplift clean ULS pass did NOT converge — tension moment unreliable</div>` : "") +
+      (lat.rock_warning ? `<div class="banner warnpy">⚠ ${lat.rock_warning}</div>` : "") +
+      pyAutoTable(lat.layers_py);
+  }
+}
+
+function pyAutoTable(infoLayers) {
+  if (!infoLayers || !infoLayers.length) return "";
+  const rows = infoLayers.map(l => {
+    if (l.k_py_knm3 !== undefined)
+      return `<tr><td>${l.name} (${l.top}–${l.bottom} m)</td><td>API sand</td>
+        <td class="num">${(l.k_py_knm3 / 1000).toFixed(1)}${l.k_py_source === "layer" ? " (override)" : ` (API table, φ′=${l.phi}°)`}</td>
+        <td>—</td><td>—</td><td>—</td><td>—</td></tr>`;
+    if (l.model !== undefined)
+      return `<tr><td>${l.name} (${l.top}–${l.bottom} m)</td><td>${l.model === "matlock" ? "Matlock (1/3)" : "Welch & Reese (1/4)"}</td>
+        <td>—</td><td class="num">${l.eps50}</td><td class="num">${l.J}</td>
+        <td class="num">${(l.y50_m * 1000).toFixed(1)} mm</td><td>—</td></tr>`;
+    return `<tr><td>${l.name} (${l.top}–${l.bottom} m)</td><td>Rock — linear Vesic spring</td>
+      <td>—</td><td>—</td><td>—</td><td>—</td><td class="num">${fmt(l.k1_rock_knm2, 0)} kN/m²</td></tr>`;
+  }).join("");
+  return `<details class="guide"><summary>ⓘ Auto-derived p–y parameters per layer (blank = auto)</summary>
+    <div class="guide-body"><table class="data-table"><thead><tr>
+    <th>Layer</th><th>Model</th><th>k<sub>py</sub> (MN/m³)</th><th>ε<sub>50</sub></th><th>J</th><th>y<sub>50</sub></th><th>k<sub>1</sub> rock</th>
+    </tr></thead><tbody>${rows}</tbody></table></div></details>`;
+}
+
+function drawPyCharts(lat) {
+  const host = $("py-charts");
+  host.innerHTML = `<div id="py-c-y"></div><div id="py-c-m"></div><div id="py-c-v"></div><div id="py-c-p"></div>`;
+  if (!window.Plotly) return;
+  const sls = lat.curve_sls, uls = lat.curve_uls;
+  const zy = { ...PLOT_LAYOUT.yaxis, title: { text: "Depth (m)", autorange: "reversed" } };
+  const mk = (id, title, unit, idx) => Plotly.react(id, [
+    { x: sls.map(c => c[idx]), y: sls.map(c => c[0]), mode: "lines", name: "SLS",
+      line: { color: "#2563eb", width: 2.2 } },
+    { x: uls.map(c => c[idx]), y: uls.map(c => c[0]), mode: "lines", name: "ULS (×1.5)",
+      line: { color: "#dc2626", width: 2.2, dash: "dash" } },
+  ], { ...PLOT_LAYOUT, height: 300, title: { text: `${title} (${unit})`, font: { size: 13 } },
+      xaxis: { ...PLOT_LAYOUT.xaxis, title: { text: unit } }, yaxis: zy,
+      legend: { orientation: "h", y: -0.22 } }, { responsive: true });
+  mk("py-c-y", "Deflection y(z)", "mm", 1);
+  mk("py-c-m", "Bending moment M(z)", "kN·m", 2);
+  mk("py-c-v", "Shear V(z)", "kN", 3);
+  mk("py-c-p", "Soil reaction p(z)", "kN/m", 4);
+}
+
+function buildPyTable(lat) {
+  const th = `<th>Depth (m)</th><th>y SLS (mm)</th><th>M SLS (kN·m)</th><th>V SLS (kN)</th><th>p SLS (kN/m)</th>
+              <th>y ULS (mm)</th><th>M ULS (kN·m)</th><th>V ULS (kN)</th><th>p ULS (kN/m)</th>`;
+  const rows = lat.curve_sls.map((c, i) => {
+    const u = lat.curve_uls[i] || [null, null, null, null, null];
+    return `<tr><td class="num">${c[0].toFixed(2)}</td>
+      <td class="num">${c[1].toFixed(2)}</td><td class="num">${c[2].toFixed(1)}</td>
+      <td class="num">${c[3].toFixed(1)}</td><td class="num">${c[4].toFixed(1)}</td>
+      <td class="num">${u[1] === null ? "—" : u[1].toFixed(2)}</td>
+      <td class="num">${u[2] === null ? "—" : u[2].toFixed(1)}</td>
+      <td class="num">${u[3] === null ? "—" : u[3].toFixed(1)}</td>
+      <td class="num">${u[4] === null ? "—" : u[4].toFixed(1)}</td></tr>`;
+  }).join("");
+  $("moment-table").innerHTML = `<table class="data-table"><thead><tr>${th}</tr></thead><tbody>${rows}</tbody></table>`;
 }
 
 /* --------------------------------------------------------------- SVGs ---- */
@@ -603,11 +764,13 @@ async function captureFigures() {
     const svg = host && host.querySelector("svg");
     if (svg) figs.push({ cap, svg: svg.outerHTML });
   });
-  for (const [id, cap] of [
-    ["contrib-chart", "Ultimate capacity breakdown — shaft friction Qs vs end bearing Qb"],
-    ["moment-chart", "Bending moment and shear distribution vs depth (Reese–Matlock)"],
-    ["nm-chart", "Axial load – moment (N–M) interaction envelope with the design point"],
-  ]) {
+  for (const [id, cap] of (lastResult?.lateral?.method || "").startsWith("Nonlinear")
+    ? [["py-c-m", "Moment vs depth — nonlinear p–y (SLS solid / ULS dashed)"],
+       ["py-c-p", "Soil reaction p(z) — nonlinear p–y (SLS solid / ULS dashed)"],
+       ["py-c-y", "Deflection vs depth — nonlinear p–y (SLS solid / ULS dashed)"]]
+    : [["contrib-chart", "Ultimate capacity breakdown — shaft friction Qs vs end bearing Qb"],
+       ["moment-chart", "Bending moment and shear distribution vs depth (Reese–Matlock)"],
+       ["nm-chart", "Axial load – moment (N–M) interaction envelope with the design point"]]) {
     const gd = document.getElementById(id);
     if (gd && gd.data && gd.data.length) {
       try {
@@ -690,6 +853,7 @@ function setStatusNote(msg) {
 
 /* ---------------------------------------------------------------- init ---- */
 $("btn-add-layer").addEventListener("click", () => { layers.push(blankLayer()); renderLayers(); });
+$("set-lateral-method").addEventListener("change", updatePyUI);
 $("btn-sample").addEventListener("click", () => applyPayload(SAMPLE));
 $("btn-export").addEventListener("click", exportProject);
 $("btn-import").addEventListener("click", () => $("file-import").click());
