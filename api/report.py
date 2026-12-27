@@ -295,7 +295,7 @@ def build_report(c, payload, study=None):
     b.append(p("<b>4.2 Bending moment - Reese &amp; Matlock lateral analysis</b> (Tomlinson, "
                "\"Pile Design and Construction Practice\", 3rd ed. 1987, pp. 219-223):"))
     b.append(eq(f"T = (E·I / n<sub>h</sub>)<sup>1/5</sup> = ({_f(options.E_concrete/1000, 0)} GPa × {_f(math.pi*D_m**4/64, 6)} m⁴ / "
-                f"{_f(options.nh, 1)} MN/m³)<sup>1/5</sup> = <b>{_f(lat.get('T_char', 0))} m</b>;  Z<sub>max</sub> = L/T = {_f(lat.get('Zmax', 0))}"))
+                f"{_f(options.nh, 1)} MN/m³)<sup>1/5</sup> = <b>{_f(lat.get('T_char') or 0)} m</b>;  Z<sub>max</sub> = L/T = {_f(lat.get('Zmax') or 0)}"))
     b.append(eq(f"Design horizontal load H = max(H, 3%·P)" + (" + P/75 (Gulf practice)" if getattr(options, "gulf_lateral", False) else "")
                 + f" = <b>{_f(H_used, 1)} kN</b>;  "
                 f"P·e = {_f(P, 0)} × {_f(options.out_of_position*1000, 0)} mm = <b>{_f(Mt/options.fos_structural, 1)} kN·m</b> "
@@ -432,25 +432,35 @@ def build_report(c, payload, study=None):
                     f"α<sub>e</sub> = E<sub>s</sub>/E<sub>c,eff</sub> = 200000/{_f(cr['Ec_eff_mpa'], 0)} = <b>{cr['alpha_e']:.2f}</b> "
                     f"(long-term creep: E<sub>c,eff</sub> = 0.5 × E<sub>c,short</sub> = 0.5 × (0.2f<sub>cu</sub>+20) GPa; "
                     f"BS 8110-2 long-term guidance ≈ 15)"))
-        b.append(eq(f"Cracked elastic NA (circular-segment equilibrium, compression steel ignored): x = <b>{cr['x_mm']:.1f} mm</b>;  "
-                    f"σ<sub>c</sub> = {_f(cr['sigma_c_mpa'], 2)} N/mm²;  "
-                    f"f<sub>s</sub> = α<sub>e</sub>·σ<sub>c</sub>·(d<sub>t</sub>−x)/x = <b>{cr['fs_mpa']:.1f} N/mm²</b> "
-                    + (f"≤ 0.8·f<sub>y</sub> = {_f(0.8*fy, 0)} N/mm² ✓"
-                       if cr["fs_ok"] else f"&gt; 0.8·f<sub>y</sub> = {_f(0.8*fy, 0)} N/mm² - section not elastic, VERIFY")))
-        b.append(eq(f"s<sub>cc</sub> = 2·r<sub>ring</sub>·sin(π/n) = {_f(cr['s_cc_mm'], 1)} mm "
-                    f"(chord between adjacent bars; r<sub>ring</sub> = D/2 − c<sub>main</sub> − Ø/2 = {_f(cr['r_ring_mm'], 0)} mm);  "
-                    f"c<sub>main</sub> = cover + link = {_f(cr['c_main_mm'], 0)} mm (one cover definition: cover to the "
-                    f"surface of the main bars, used in a<sub>cr</sub> and in Eq 12);  "
-                    f"a<sub>cr</sub> = √((s<sub>cc</sub>/2)² + (c<sub>main</sub>+Ø/2)²) − Ø/2 = <b>{cr['a_cr_mm']:.1f} mm</b>;  "
-                    f"A<sub>s,t</sub> = tension bars below NA only (n = {cr['n_t_bars']}) = {_f(cr['A_st_mm2'], 0)} mm²;  "
-                    f"b<sub>t</sub> = chord at steel CG = {_f(cr['b_t_mm'], 1)} mm"))
-        b.append(eq(f"ε<sub>m</sub> = ε<sub>1</sub> − ε<sub>2</sub> = {cr['eps1']:.2e} − {cr['eps2']:.2e} = <b>{cr['eps_m']:.2e}</b>  "
-                    f"(ε<sub>1</sub> = σ<sub>c</sub>·(a′−x)/(E<sub>c,eff</sub>·x) at a′ = h = D = {_f(dia, 0)} mm (extreme tension face);  "
-                    f"ε<sub>2</sub> = b<sub>t</sub>(h−x)(a′−x)/(3E<sub>s</sub>A<sub>s,t</sub>(d<sub>t</sub>−x)) as printed in Eq 13 "
-                    f"(denominator to the tension steel, not (h−x)); ε<sub>m</sub> ≤ 0 or x ≥ d<sub>t</sub> → w = 0)"))
-        b.append(eq(f"<b>w = 3·a<sub>cr</sub>·ε<sub>m</sub> / (1 + 2·(a<sub>cr</sub> − c<sub>main</sub>)/(h−x)) = "
-                    f"{cr['w_mm']:.3f} mm</b> vs adopted limit {_f(cr['limit_mm'], 2)} mm"
-                    + (" (uncracked)" if cr.get("note", "").startswith("uncracked") else "")))
+        # Phase 2 T3 crash-safety: two "uncracked" flavors exist in
+        # structural.crack_width_check - (a) cracked NA found but eps_m <= 0,
+        # (b) NO cracked-section equilibrium at all (x_mm = None, w = 0).
+        # Branch (b) previously crashed this f-string on {cr['x_mm']:.1f}.
+        if cr.get("x_mm") is None:
+            b.append(note(f"<b>Uncracked at SLS</b> - no cracked-section equilibrium exists for "
+                          f"M<sub>service</sub> = {_f(cr['M_service_knm'], 1)} kN·m with P = "
+                          f"{_f(cr['N_service_kn'], 0)} kN: the concrete alone resists the "
+                          f"service actions and the crack width is taken as <b>w = 0</b>."))
+        else:
+            b.append(eq(f"Cracked elastic NA (circular-segment equilibrium, compression steel ignored): x = <b>{cr['x_mm']:.1f} mm</b>;  "
+                        f"σ<sub>c</sub> = {_f(cr['sigma_c_mpa'], 2)} N/mm²;  "
+                        f"f<sub>s</sub> = α<sub>e</sub>·σ<sub>c</sub>·(d<sub>t</sub>−x)/x = <b>{cr['fs_mpa']:.1f} N/mm²</b> "
+                        + (f"≤ 0.8·f<sub>y</sub> = {_f(0.8*fy, 0)} N/mm² ✓"
+                           if cr["fs_ok"] else f"&gt; 0.8·f<sub>y</sub> = {_f(0.8*fy, 0)} N/mm² - section not elastic, VERIFY")))
+            b.append(eq(f"s<sub>cc</sub> = 2·r<sub>ring</sub>·sin(π/n) = {_f(cr['s_cc_mm'], 1)} mm "
+                        f"(chord between adjacent bars; r<sub>ring</sub> = D/2 − c<sub>main</sub> − Ø/2 = {_f(cr['r_ring_mm'], 0)} mm);  "
+                        f"c<sub>main</sub> = cover + link = {_f(cr['c_main_mm'], 0)} mm (one cover definition: cover to the "
+                        f"surface of the main bars, used in a<sub>cr</sub> and in Eq 12);  "
+                        f"a<sub>cr</sub> = √((s<sub>cc</sub>/2)² + (c<sub>main</sub>+Ø/2)²) − Ø/2 = <b>{cr['a_cr_mm']:.1f} mm</b>;  "
+                        f"A<sub>s,t</sub> = tension bars below NA only (n = {cr['n_t_bars']}) = {_f(cr['A_st_mm2'], 0)} mm²;  "
+                        f"b<sub>t</sub> = chord at steel CG = {_f(cr['b_t_mm'], 1)} mm"))
+            b.append(eq(f"ε<sub>m</sub> = ε<sub>1</sub> − ε<sub>2</sub> = {cr['eps1']:.2e} − {cr['eps2']:.2e} = <b>{cr['eps_m']:.2e}</b>  "
+                        f"(ε<sub>1</sub> = σ<sub>c</sub>·(a′−x)/(E<sub>c,eff</sub>·x) at a′ = h = D = {_f(dia, 0)} mm (extreme tension face);  "
+                        f"ε<sub>2</sub> = b<sub>t</sub>(h−x)(a′−x)/(3E<sub>s</sub>A<sub>s,t</sub>(d<sub>t</sub>−x)) as printed in Eq 13 "
+                        f"(denominator to the tension steel, not (h−x)); ε<sub>m</sub> ≤ 0 or x ≥ d<sub>t</sub> → w = 0)"))
+            b.append(eq(f"<b>w = 3·a<sub>cr</sub>·ε<sub>m</sub> / (1 + 2·(a<sub>cr</sub> − c<sub>main</sub>)/(h−x)) = "
+                        f"{cr['w_mm']:.3f} mm</b> vs adopted limit {_f(cr['limit_mm'], 2)} mm"
+                        + (" (uncracked)" if cr.get("note", "").startswith("uncracked") else "")))
         b.append(note("Eq. 13 was derived for a rectangular tension zone of width b<sub>t</sub>; for the circular "
                       "section b<sub>t</sub> is taken as the chord at the tension steel centroid (peer-specified)."))
         b.append(verdict(bool(cr["ok"]),

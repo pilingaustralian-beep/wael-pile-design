@@ -49,6 +49,7 @@ from structural import (
     slenderness_buckling_check,
 )
 from reese_matlock import moment_and_distribution, head_moment_coef
+import py_bridge
 
 ENGINE_VERSION = "v2.7"
 WEB_VERSION = "v3.3.0"
@@ -116,6 +117,13 @@ def _clean_layer(raw: dict) -> dict:
         # v3.2.6 Phase 1-e: downdrag designation (per-layer)
         "compressible": bool(raw.get("compressible", False)),
         "beta_dnd": raw.get("beta_dnd"),
+        # Phase 2 T3: optional nonlinear p-y / fd_linear per-layer overrides
+        # (None = auto-derive in py_bridge - backward compatible with saved
+        # v3.3.0 projects that do not carry these keys)
+        "k_py": raw.get("k_py"),
+        "eps50": raw.get("eps50"),
+        "J": raw.get("J"),
+        "clay_model": raw.get("clay_model"),
     }
 
 
@@ -241,6 +249,11 @@ def build_layers(payload: dict):
             Nc=_f(r["coef"], 9.0) if stype != SoilType.SAND and r["coef"] is not None else 9.0,
             Ks=ks_val,
             rock_method=rock_m,
+            # Phase 2 T3: optional p-y / fd_linear overrides (None = auto)
+            k_py=(float(r["k_py"]) if r["k_py"] is not None else None),
+            eps50=(float(r["eps50"]) if r["eps50"] is not None else None),
+            J=(float(r["J"]) if r["J"] is not None else None),
+            clay_model=str(r["clay_model"] or "auto").strip().lower(),
         )
         layers.append(layer)
     return layers
@@ -355,20 +368,56 @@ def _compute_all(payload: dict) -> dict:
     fc, fa, conc_ok = concrete_stress_check(Ac, loads.working_vertical + N_drag, fcu)
     N_ult = ultimate_axial_capacity(Ac, Asc, fcu, fy)
 
-    # Lateral: simplified Reese-Matlock (the app's default method) -> Mmax
+    # Lateral: method switch (Phase 2 T3). The DEFAULT "reese_matlock" path
+    # below is the untouched v3.3.0 engine (g1: byte-identical results and
+    # response shape when settings.lateral_method is absent).
+    lateral_method = str(payload.get("settings", {}).get("lateral_method",
+                                                        "reese_matlock")
+                         or "reese_matlock").strip().lower()
+    py_mode = False
     T_val = 0.0
-    try:
-        T_val, Zmax, curve, Mmax = moment_and_distribution(pile, loads, options)
-        lateral = {
-            "method": "Simplified (Reese-Matlock)",
-            "T_char": _py(T_val),
-            "Zmax": _py(Zmax),
-            "Mmax": _py(Mmax),
-            "curve": [[float(x[0]), float(x[1]), float(x[2]), float(x[3])] for x in curve],
-        }
-    except Exception as exc:  # lateral is auxiliary - never block axial results
-        lateral = {"method": "unavailable", "Mmax": 0.0, "curve": [], "error": str(exc)}
-        Mmax = 0.0
+    if lateral_method not in ("reese_matlock", "fd_linear", "py_nonlinear"):
+        lateral_method = "reese_matlock"
+        lateral = {"method": "unavailable", "Mmax": 0.0, "curve": [],
+                   "error": "unknown lateral_method - fell back to reese_matlock"}
+    elif lateral_method == "fd_linear":
+        try:
+            lateral = py_bridge.run_fd_linear(layers, pile, loads, options)
+            Mmax = lateral["Mmax"]
+        except Exception as exc:  # lateral is auxiliary - never block axial results
+            lateral = {"method": "unavailable", "Mmax": 0.0, "curve": [],
+                       "error": str(exc)}
+            Mmax = 0.0
+    elif lateral_method == "py_nonlinear":
+        py_mode = True
+        cyclic = bool(payload.get("settings", {}).get("py_cyclic", False))
+        # CORRECTION 2 (peer): clean ULS pass (1.5*H_raw, 0.0) when a REAL
+        # horizontal load acts with uplift - 3%P and P*e do NOT exist there.
+        clean = None
+        if loads.working_tension > 0 and loads.horizontal > 0:
+            clean = (options.fos_structural * loads.horizontal, 0.0)
+        try:
+            lateral = py_bridge.run_py_nonlinear(layers, pile, loads, options,
+                                                 n_drag=N_drag, cyclic=cyclic,
+                                                 clean_pass=clean)
+            Mmax = lateral["Mmax"]
+        except Exception as exc:  # lateral is auxiliary - never block axial results
+            lateral = {"method": "unavailable", "Mmax": 0.0, "curve": [],
+                       "error": str(exc)}
+            Mmax = 0.0
+    else:
+        try:
+            T_val, Zmax, curve, Mmax = moment_and_distribution(pile, loads, options)
+            lateral = {
+                "method": "Simplified (Reese-Matlock)",
+                "T_char": _py(T_val),
+                "Zmax": _py(Zmax),
+                "Mmax": _py(Mmax),
+                "curve": [[float(x[0]), float(x[1]), float(x[2]), float(x[3])] for x in curve],
+            }
+        except Exception as exc:  # lateral is auxiliary - never block axial results
+            lateral = {"method": "unavailable", "Mmax": 0.0, "curve": [], "error": str(exc)}
+            Mmax = 0.0
 
     rho_min_ui = _f(payload.get("settings", {}).get("rho_min"), 0.4)
     rho_prov, rho_req, rho_prelim_ok = min_reinforcement_check(
@@ -379,8 +428,10 @@ def _compute_all(payload: dict) -> dict:
     sp, sp_limit, sp_ok = stirrup_spacing_check(dia, bar_dia, stirrup_sp)
     N_pts, M_pts = generate_interaction_diagram(dia, fcu, fy, bar_num, bar_dia, pile.cover)
 
-    # v3.2.4: activated BS 8110 Table 3.8 shear check (factored shear from the
-    # service lateral distribution; V_max is at the head where Fs(0) = 1.0).
+    # v3.2.4: activated BS 8110 Table 3.8 shear check. Linear modes: service
+    # shear from the lateral distribution, factored INSIDE shear_check
+    # (fos_load = fos_structural). py_nonlinear (g5 anti-double-factoring):
+    # V_u comes from the ULS pass at factored loads -> fos_load MUST be 1.0.
     v_service = max((abs(row[3]) for row in lateral.get("curve", [])), default=0.0)
     # v3.2.6 Phase 1-w: independent link yield f_yv (default = f_y preserves
     # v3.2.5) and the always-on EN 1536 clear-spacing check.
@@ -389,8 +440,16 @@ def _compute_all(payload: dict) -> dict:
     d_agg = _f(payload.get("settings", {}).get("d_agg_mm"), 20.0)
     spacing_en = en1536_clear_spacing_check(dia, pile.cover, stirrup_dia, bar_dia,
                                             bar_num, d_agg)
-    shear = shear_check(dia, Ac, Asc, v_service, fcu, fos_load=options.fos_structural,
-                        stirrup_dia_mm=stirrup_dia, stirrup_legs=2, stirrup_sp_mm=stirrup_sp, fyv=fyv)
+    # g5 anti-double-factoring: in py_nonlinear the ULS pass already ran at
+    # factored loads, so V_u enters shear_check with fos_load = 1.0.
+    if py_mode and lateral.get("method") != "unavailable":
+        v_for_shear = _f(lateral.get("Vu_max_kN"), 0.0)
+        shear = shear_check(dia, Ac, Asc, v_for_shear, fcu, fos_load=1.0,
+                            stirrup_dia_mm=stirrup_dia, stirrup_legs=2,
+                            stirrup_sp_mm=stirrup_sp, fyv=fyv)
+    else:
+        shear = shear_check(dia, Ac, Asc, v_service, fcu, fos_load=options.fos_structural,
+                            stirrup_dia_mm=stirrup_dia, stirrup_legs=2, stirrup_sp_mm=stirrup_sp, fyv=fyv)
 
     # v3.2.4: formal ULS combined check on the N-M envelope.
     #   Compression: (M_u, 1.5P) - M_u is already the factored design envelope.
@@ -404,7 +463,19 @@ def _compute_all(payload: dict) -> dict:
     N_comp = options.fos_structural * (loads.working_vertical + N_drag)
     uplift_only = loads.working_tension > 0 and loads.working_vertical == 0
     horiz_tens = loads.working_tension > 0 and loads.horizontal > 0
-    if horiz_tens:
+    if py_mode:
+        # CORRECTION 2 (peer): the clean ULS pass (1.5*H_raw, 0.0) ran inside
+        # run_py_nonlinear - Mu_tens = max(|M_u(z)|) over the FULL depth
+        # (works for FREE head where M(0) = 0) and is free of 3%P and P*e.
+        if horiz_tens:
+            Mu_tens = _f(lateral.get("Mu_tens_clean_kNm"), 0.0)
+            N_tens = -options.fos_structural * loads.working_tension
+        elif options.uplift_upgrades and uplift_only:
+            Mu_tens = options.fos_structural * loads.working_tension * options.out_of_position
+            N_tens = -options.fos_structural * loads.working_tension
+        else:
+            Mu_tens, N_tens = 0.0, None
+    elif horiz_tens:
         Mu_tens = options.fos_structural * head_moment_coef(options) * loads.horizontal * T_val
         N_tens = -options.fos_structural * loads.working_tension
     elif options.uplift_upgrades and uplift_only:
@@ -472,9 +543,17 @@ def _compute_all(payload: dict) -> dict:
     # only (M_service = M_u/1.5; the factored moment never enters Eq 12/13).
     # A standalone uplift pile (P = 0 with T > 0) is direct-tension dominant:
     # the function returns the literal BS warning instead of a number.
+    # Phase 2 T3 (py_nonlinear): p-y softening makes M(1.5H) >= 1.5*M(H),
+    # so Mmax/fos is NOT the service moment - the SLS pass reports it
+    # directly (lateral["M_service_kNm"]).
+    if py_mode and lateral.get("method") != "unavailable":
+        M_service_crack = _f(lateral.get("M_service_kNm"),
+                             Mmax / options.fos_structural)
+    else:
+        M_service_crack = Mmax / options.fos_structural
     crack = crack_width_check(
         dia, pile.cover, stirrup_dia, bar_dia, bar_num, fcu, fy,
-        M_service_kNm=Mmax / options.fos_structural,
+        M_service_kNm=M_service_crack,
         N_service_kN=loads.working_vertical,
         tension_load_kN=loads.working_tension,
         crack_limit_mm=_f(payload.get("settings", {}).get("crack_limit_mm"), 0.30),
