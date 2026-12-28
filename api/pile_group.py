@@ -38,16 +38,29 @@ Peer control 3 guards (BOTH implemented here):
     along the row axis with an explicit unresisted-moment warning (the
     perpendicular moment component cannot be carried by pile axial forces).
 
-Tension inside the group (peer open point 8, confirmed 100%):
-  min(P_i) < 0 routes the uplift pile through the EXISTING single-pile
-  uplift machinery (Phase 1-b) and the clean ULS pass (1.5*V_i, 0) fires
-  automatically when H > 0 (g9 machinery in the redirected engine run).
-  An optional group uplift load T is shared equally (T/n, the same
-  equal-share MVP class as V_i = H/n) and added to the critical pile's
-  tension demand - flagged in the notes for peer review.
-  When the redirected run produces a rock breakout cone (uplift_detail.R_top)
-  and 2*R_top > s_min, the cone-overlap warning of peer point 8 fires
-  (attach_cone_overlap, called post-run by api/index.py).
+Tension inside the group (peer open point 8 + post-review ENVELOPE fix):
+  P (vertical + eccentricities) and T (group uplift) are SEPARATE load
+  envelopes in this engine - they are never applied simultaneously.
+  The critical tension demand is therefore an ENVELOPE, not a sum:
+      T_crit = max( max(0, -min(P_i)),  T/n )
+    - max(0, -min(P_i)): uplift of the worst pile from the (P, M_x, M_y)
+      compression envelope (cap tilting under P+M);
+    - T/n: the equal-share uplift envelope of the separate group uplift
+      load (same MVP class as V_i = H/n).
+  Summing the two double-counts states that never coexist (peer catch:
+  2x2, P_min = -125, T = 1000 -> 375 instead of 250).  T_crit routes the
+  uplift pile through the EXISTING single-pile uplift machinery
+  (Phase 1-b) and the clean ULS pass (1.5*V_i, 0) fires automatically
+  when H > 0 (g9 machinery in the redirected engine run).
+  When the redirected run produces a rock breakout cone
+  (uplift_detail.R_top) and 2*R_top > s_min, the cone-overlap warning of
+  peer point 8 fires (attach_cone_overlap, called post-run by
+  api/index.py).
+  Preventive advisory (peer review item 3): when T_crit > 0 and the pile
+  is socketed into a rock layer while uplift_upgrades is OFF (no cone
+  exists in the run), R_top = D/2 + L_s*tan(30 deg) is estimated from
+  the raw payload PURELY to warn about possible cone overlap - zero
+  effect on any computed number (preventive_cone_advisory).
 
 Worked example (gate g2, verified by hand - plan section 3-a):
   3x3 grid, s = 2.0 m, D = 0.7 m, P = 3600 kN, e_x = 0.30 m, H = 300 kN
@@ -309,14 +322,16 @@ def analyze_group(raw_group, payload):
     for p in piles:
         p["V_i_kN"] = v_i
 
-    # Equal-share MVP tension demand (flagged for peer review in notes):
-    # the optional group uplift T is shared equally (T/n, same MVP class as
-    # V_i = H/n) and added to any pile the eccentricity pushes into net
-    # tension.  Compression side ignores the T relief (conservative).
-    t_uplift = T / n + max(0.0, -P_min)
+    # Peer-reviewed ENVELOPE fix: P (vertical + eccentricities) and T
+    # (group uplift) are separate load envelopes - never simultaneous.
+    # The critical tension demand is the ENVELOPE of the two states, not
+    # their sum (summing double-counts states that never coexist):
+    #   T_crit = max( max(0, -min(P_i)),  T/n )
+    uplift_from_pm = max(0.0, -P_min)
+    T_crit = max(uplift_from_pm, T / n)
     run_loads = {
         "vertical_kN": max(P_max, 0.0),
-        "tension_kN": t_uplift,
+        "tension_kN": T_crit,
         "horizontal_kN": v_i,
     }
 
@@ -331,6 +346,11 @@ def analyze_group(raw_group, payload):
                  and abs(sum_Py - meta["M_x_kNm"]) <= tol_m)
 
     s_min = min_spacing(pts)
+    # Preventive advisory (peer review item 3): rocks socket + T_crit > 0
+    # with the uplift upgrades OFF - warn about possible cone overlap.
+    advisory, adv_warn = preventive_cone_advisory(payload, s_min, T_crit)
+    if adv_warn:
+        warnings.append(adv_warn)
     if n > 100:
         warnings.append(
             f"Large group ({n} piles) - the rigid-cap MVP is validated on "
@@ -351,9 +371,11 @@ def analyze_group(raw_group, payload):
     ]
     if T > 0.0:
         notes.append(
-            "Group uplift T is shared equally (T/n) and added to the "
-            "eccentricity-induced tension of the critical pile (equal-share "
-            "MVP assumption - flagged for peer review).")
+            "Group uplift T is a SEPARATE load envelope (never simultaneous "
+            "with the vertical P): T_crit = max(max(0, -min(P_i)), T/n) = "
+            f"{T_crit:.1f} kN - the envelope of the P+M tilting uplift "
+            f"({uplift_from_pm:.1f} kN) and the equal-share uplift T/n "
+            f"({T / n:.1f} kN); no double counting (peer-reviewed).")
     if P_min < 0.0:
         notes.append(
             "min(P_i) < 0: the tension pile runs through the existing "
@@ -392,6 +414,8 @@ def analyze_group(raw_group, payload):
         "piles": piles,
         "P_max_kN": P_max,
         "P_min_kN": P_min,
+        "uplift_from_pm_kN": uplift_from_pm,
+        "T_crit_kN": T_crit,
         "i_max": i_max,
         "i_min": i_min,
         "run_loads": run_loads,
@@ -402,8 +426,9 @@ def analyze_group(raw_group, payload):
             "moment_ok": bool(moment_ok),
         },
         "s_min_m": s_min,
-        "uplift_pile_active": bool(P_min < 0.0 or t_uplift > 0.0),
+        "uplift_pile_active": bool(P_min < 0.0 or T_crit > 0.0),
         "cone_overlap": None,
+        **({"cone_overlap_advisory": advisory} if advisory else {}),
         "warnings": warnings,
         "notes": notes,
     }
@@ -457,3 +482,69 @@ def attach_cone_overlap(group_info, uplift_detail):
     }
     if overlaps:
         group_info["warnings"].append(group_info["cone_overlap"]["note"])
+
+
+def preventive_cone_advisory(payload, s_min, T_crit):
+    """Peer review item 3 (post 3-a review): PREVENTIVE advisory only.
+
+    When T_crit > 0 and the pile is socketed into a rock layer while the
+    Phase 1-b uplift upgrades are OFF, the redirected run contains NO
+    breakout cone (uplift_detail stays None), so attach_cone_overlap has
+    nothing to check.  This helper estimates the Tomlinson frustum top
+    radius  R_top = D/2 + L_s*tan(30 deg)  straight from the raw payload
+    (L_s = the rock contact length the engine would integrate) purely to
+    warn that adjacent cones may overlap.  It changes NO computed number.
+
+    Skipped entirely when: T_crit <= 0, s_min is unknown (single pile),
+    or uplift_upgrades is ON (the REAL cone check then runs post-run and
+    a duplicate advisory would be noise).
+
+    Returns (advisory_dict_or_None, warning_or_None)."""
+    if not T_crit or T_crit <= 0.0:
+        return None, None
+    if not s_min or s_min <= 0.0:
+        return None, None
+    settings = payload.get("settings", {}) or {}
+    if bool(settings.get("uplift_upgrades", False)):
+        return None, None          # real cone check runs post-run instead
+    geom = payload.get("geometry", {}) or {}
+    D_m = _f(geom.get("dia"), 700.0) / 1000.0
+    length = _f(geom.get("length"), 0.0)
+    top_depth = abs(_f(geom.get("cut_off_level"), 0.0)
+                    - _f(geom.get("ground_level"), 0.0))
+    toe_depth = top_depth + max(0.0, length)
+    if toe_depth <= top_depth or D_m <= 0.0:
+        return None, None
+    L_s = 0.0
+    for lay in payload.get("layers", []) or []:
+        if str(lay.get("type", "")).strip().lower() != "rock":
+            continue
+        z1 = max(_f(lay.get("top"), 0.0), top_depth)
+        z2 = min(_f(lay.get("bottom"), 0.0), toe_depth)
+        if z2 > z1:
+            L_s += z2 - z1
+    if L_s <= 0.0:
+        return None, None
+    r_top = D_m / 2.0 + L_s * math.tan(math.radians(30.0))
+    overlaps = 2.0 * r_top > float(s_min)
+    advisory = {
+        "checked": True,
+        "advisory_only": True,
+        "uplift_upgrades": False,
+        "L_s_m": L_s,
+        "R_top_est_m": r_top,
+        "s_min_m": float(s_min),
+        "overlaps_est": bool(overlaps),
+        "note": (
+            "Advisory (uplift upgrades OFF - no cone computed): the rock "
+            "uplift breakout cones MAY overlap (2*R_top_est = "
+            f"{2.0 * r_top:.2f} m > s_min = {float(s_min):.2f} m with "
+            f"L_s = {L_s:.2f} m, theta = 30 deg). Enable the uplift "
+            "upgrades (Phase 1-b) to check the group cone resistance."
+            if overlaps else
+            "Advisory (uplift upgrades OFF - no cone computed): estimated "
+            "rock breakout cones do not overlap (2*R_top_est = "
+            f"{2.0 * r_top:.2f} m <= s_min = {float(s_min):.2f} m with "
+            f"L_s = {L_s:.2f} m, theta = 30 deg)."),
+    }
+    return advisory, (advisory["note"] if overlaps else None)

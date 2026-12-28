@@ -10,7 +10,10 @@
 #   g7 end-to-end critical-pile wiring (group run == direct single-pile
 #      run at P_max / T_run / H/n),
 #   g8 tension pile path (open point 8) + rock cone-overlap warning,
-#   g9 collinear free layout fallback (1D projection, unresisted moment).
+#   g9 collinear free layout fallback (1D projection, unresisted moment),
+#   g10 peer-review envelope fix: T_crit = max(max(0,-min(P_i)), T/n)
+#      (P and T are SEPARATE envelopes - no double counting),
+#   g11 preventive cone-overlap advisory when uplift upgrades are OFF.
 # Run from repo root:  python3 scripts/gates/gates_p3_t1.py
 import hashlib
 import json
@@ -264,7 +267,7 @@ def g8():
     ok &= g["uplift_pile_active"]
     run = g["run_loads"]
     ok &= (close(run["vertical_kN"], 1125.0, 1e-9)
-           and close(run["tension_kN"], 125.0, 1e-9)      # T/n + |P_min|
+           and close(run["tension_kN"], 125.0, 1e-9)      # envelope: max(125, 0)
            and close(run["horizontal_kN"], 50.0, 1e-9))
     # tension pile flagged
     tens = [pl for pl in g["piles"] if pl.get("flag") == "tension"]
@@ -339,6 +342,96 @@ def extra_invalid_group_400():
          ok, det)
 
 
+def g10():
+    # Peer-review envelope fix: P and T are SEPARATE load envelopes.
+    # Case A (all-compression, the peer worked example): 2x2, s = 2.0,
+    #   P = 1800, e_x = 0.5 -> x = +-1, sum(x^2) = 4*1^2 = 4, M_y = 900
+    #   -> delta = 900*1/4 = 225 -> P_i = {225, 675} (all compression,
+    #   no tilting uplift); T = 1000 separate -> T_crit = T/n = 250 kN
+    #   EXACTLY (the naive min(P_i) - T/n would give -25).
+    # Case B (mixed, where the old sum formula really failed):
+    #   2x2 s=1.6, P = 2000, e_x = 1.0 -> P_i = {-125, 1125}; T = 1000
+    #   separate -> T_crit = max(125, 250) = 250 (the old sum gave 375).
+    ok = True
+    det = []
+    # Case A
+    g = index._compute_all(group_payload(
+        group={"nx": 2, "ny": 2, "sx_m": 2.0, "sy_m": 2.0, "ex_m": 0.5},
+        loads={"vertical": 1800, "tension": 1000, "horizontal": 0})) ["group"]
+    pis = sorted({round(pl["P_i_kN"], 9) for pl in g["piles"]})
+    ok &= pis == [225.0, 675.0] and close(g["P_min_kN"], 225.0, 1e-12)
+    ok &= close(g["uplift_from_pm_kN"], 0.0, 1e-12)
+    ok &= close(g["T_crit_kN"], 250.0, 1e-12)
+    ok &= close(g["run_loads"]["tension_kN"], 250.0, 1e-12)
+    ok &= g["uplift_pile_active"]
+    det.append(f"A: P_i={pis}, T_crit={g['T_crit_kN']:.1f}")
+    # Case B - the old sum formula would have returned 375 here
+    g = index._compute_all(group_payload(
+        group={"nx": 2, "ny": 2, "sx_m": 1.6, "sy_m": 1.6, "ex_m": 1.0},
+        loads={"vertical": 2000, "tension": 1000, "horizontal": 200}))["group"]
+    ok &= close(g["P_min_kN"], -125.0, 1e-9)
+    ok &= close(g["uplift_from_pm_kN"], 125.0, 1e-9)
+    ok &= close(g["T_crit_kN"], 250.0, 1e-9)
+    ok &= close(g["run_loads"]["tension_kN"], 250.0, 1e-9)
+    det.append(f"B: P_min={g['P_min_kN']:.0f}, T_crit={g['T_crit_kN']:.1f} "
+               "(old sum formula: 375)")
+    # T=0 keeps the pure P+M envelope (regression against g8)
+    g = index._compute_all(group_payload(
+        group={"nx": 2, "ny": 2, "sx_m": 1.6, "sy_m": 1.6, "ex_m": 1.0},
+        loads={"vertical": 2000, "tension": 0, "horizontal": 200}))["group"]
+    ok &= close(g["T_crit_kN"], 125.0, 1e-9)
+    det.append(f"T=0: T_crit={g['T_crit_kN']:.1f}")
+    gate(10, "peer envelope fix: T_crit = max(max(0,-min(P_i)), T/n) - "
+            "Case A {225,675}+T=1000 -> 250 (not -25), Case B P_min=-125 "
+            "+T=1000 -> 250 (old sum: 375), T=0 -> 125",
+         ok, "; ".join(det))
+
+
+def g11():
+    # Preventive advisory (peer review item 3): rock socket + T_crit > 0
+    # with uplift upgrades OFF -> R_top = D/2 + L_s*tan(30 deg) estimate,
+    # warning when 2*R_top > s_min, zero effect on computed numbers.
+    # P1 stack: D = 0.7 m, rock 5.2-22 m, toe at 20 m -> L_s = 14.8 m,
+    # R_top_est = 0.35 + 14.8*tan(30 deg) = 8.8948 m, 2R = 17.79 > s_min = 2.
+    p = group_payload(loads={"vertical": 1800, "tension": 1000,
+                             "horizontal": 0},
+                      group={"nx": 2, "ny": 2, "sx_m": 2.0, "sy_m": 2.0,
+                             "ex_m": 0.0})
+    g = index._compute_all(p)["group"]
+    exp_r = 0.35 + 14.8 * math.tan(math.radians(30.0))
+    adv = g.get("cone_overlap_advisory") or {}
+    ok = (close(g["T_crit_kN"], 250.0, 1e-12)
+          and adv.get("checked") and adv.get("advisory_only")
+          and close(adv.get("R_top_est_m", 0.0), exp_r, 1e-12)
+          and close(adv.get("L_s_m", 0.0), 14.8, 1e-12)
+          and adv.get("overlaps_est") is True
+          and any("MAY overlap" in w for w in g["warnings"]))
+    det = [f"R_top_est={adv.get('R_top_est_m', 0):.4f} m (exp {exp_r:.4f}), "
+           f"2R={2 * adv.get('R_top_est_m', 0):.2f} > s_min={adv.get('s_min_m')}"]
+    # advisory-only: the engine numbers must be untouched by the advisory
+    # (same geometry, T=0 -> no uplift machinery, advisory absent)
+    p0 = group_payload(loads={"vertical": 1800, "tension": 0,
+                              "horizontal": 0},
+                       group={"nx": 2, "ny": 2, "sx_m": 2.0, "sy_m": 2.0,
+                              "ex_m": 0.0})
+    g0 = index._compute_all(p0)["group"]
+    ok &= g0.get("cone_overlap_advisory") is None
+    det.append("; T=0 -> no advisory")
+    # upgrades ON -> the REAL cone check runs post-run, advisory stays off
+    p1 = group_payload(
+        settings={"lateral_method": "py_nonlinear", "head_type": "free",
+                  "uplift_upgrades": True, "xi_sand": 0.75, "xi_clay": 1.0},
+        loads={"vertical": 1800, "tension": 1000, "horizontal": 0},
+        group={"nx": 2, "ny": 2, "sx_m": 2.0, "sy_m": 2.0, "ex_m": 0.0})
+    g1_ = index._compute_all(p1)["group"]
+    ok &= g1_.get("cone_overlap_advisory") is None
+    ok &= (g1_.get("cone_overlap") or {}).get("checked")
+    det.append("; upgrades ON -> real cone check, no advisory")
+    gate(11, "preventive advisory: rock socket + T_crit>0 + upgrades OFF -> "
+            "R_top=D/2+L_s*tan(30) warning only, no numbers touched",
+         ok, "".join(det))
+
+
 def main():
     print("=== Phase 3 / T1 (3-a) gates ===")
     g1()
@@ -350,6 +443,8 @@ def main():
     g7()
     g8()
     g9()
+    g10()
+    g11()
     extra_min_spacing()
     extra_invalid_group_400()
     failed = [r for r in RESULTS if not r[2]]
