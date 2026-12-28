@@ -51,6 +51,7 @@ from structural import (
 from reese_matlock import moment_and_distribution, head_moment_coef
 import py_bridge
 import pile_group
+import pile_group_capacity
 
 ENGINE_VERSION = "v2.7"
 WEB_VERSION = "v3.3.0"
@@ -632,6 +633,20 @@ def _compute_all(payload: dict) -> dict:
         try:
             pile_group.attach_cone_overlap(group_info, geo.get("uplift_detail"))
         except Exception:  # auxiliary warning - never block the run
+            pass
+        # Peer review item 3: PREVENTIVE cone-overlap advisory when the
+        # uplift upgrades are OFF (no cone exists in the run).  Post-run,
+        # engine pile geometry + built layers - no payload re-parsing.
+        try:
+            pile_group.attach_preventive_advisory(group_info, payload,
+                                                  layers, pile)
+        except Exception:  # auxiliary warning - never block the run
+            pass
+        # Phase 3 / T2 (3-b): group capacity (Q_group) - additive block.
+        try:
+            pile_group_capacity.attach_capacity(payload, group_info, geo,
+                                                layers, pile)
+        except Exception:  # auxiliary analysis - never block the run
             pass
         ctx["group"] = group_info
     return ctx

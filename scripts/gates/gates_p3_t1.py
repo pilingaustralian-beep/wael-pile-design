@@ -391,19 +391,21 @@ def g11():
     # Preventive advisory (peer review item 3): rock socket + T_crit > 0
     # with uplift upgrades OFF -> R_top = D/2 + L_s*tan(30 deg) estimate,
     # warning when 2*R_top > s_min, zero effect on computed numbers.
-    # P1 stack: D = 0.7 m, rock 5.2-22 m, toe at 20 m -> L_s = 14.8 m,
-    # R_top_est = 0.35 + 14.8*tan(30 deg) = 8.8948 m, 2R = 17.79 > s_min = 2.
+    # P1 stack: D = 0.7 m; engine pile: cut_off defaults to -1 m (the
+    # payload carries the inert 'cut_off_level' key - the API contract is
+    # 'cut_off'), toe at 21 m; rock 5.2-22 m -> L_s = 21 - 5.2 = 15.8 m,
+    # R_top_est = 0.35 + 15.8*tan(30 deg) = 9.4721 m, 2R = 18.94 > s_min = 2.
     p = group_payload(loads={"vertical": 1800, "tension": 1000,
                              "horizontal": 0},
                       group={"nx": 2, "ny": 2, "sx_m": 2.0, "sy_m": 2.0,
                              "ex_m": 0.0})
     g = index._compute_all(p)["group"]
-    exp_r = 0.35 + 14.8 * math.tan(math.radians(30.0))
+    exp_r = 0.35 + 15.8 * math.tan(math.radians(30.0))
     adv = g.get("cone_overlap_advisory") or {}
     ok = (close(g["T_crit_kN"], 250.0, 1e-12)
           and adv.get("checked") and adv.get("advisory_only")
           and close(adv.get("R_top_est_m", 0.0), exp_r, 1e-12)
-          and close(adv.get("L_s_m", 0.0), 14.8, 1e-12)
+          and close(adv.get("L_s_m", 0.0), 15.8, 1e-12)
           and adv.get("overlaps_est") is True
           and any("MAY overlap" in w for w in g["warnings"]))
     det = [f"R_top_est={adv.get('R_top_est_m', 0):.4f} m (exp {exp_r:.4f}), "

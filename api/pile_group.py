@@ -59,8 +59,11 @@ Tension inside the group (peer open point 8 + post-review ENVELOPE fix):
   Preventive advisory (peer review item 3): when T_crit > 0 and the pile
   is socketed into a rock layer while uplift_upgrades is OFF (no cone
   exists in the run), R_top = D/2 + L_s*tan(30 deg) is estimated from
-  the raw payload PURELY to warn about possible cone overlap - zero
-  effect on any computed number (preventive_cone_advisory).
+  the ENGINE pile geometry + built layers PURELY to warn about possible
+  cone overlap - zero effect on any computed number
+  (attach_preventive_advisory, post-run by api/index.py; depths come
+  from the PileGeometry object itself so the payload key contract
+  (cut_off/ground/gwt) is honoured exactly like the engine).
 
 Worked example (gate g2, verified by hand - plan section 3-a):
   3x3 grid, s = 2.0 m, D = 0.7 m, P = 3600 kN, e_x = 0.30 m, H = 300 kN
@@ -73,6 +76,8 @@ All strings are English (the web layer stays 100% English).
 """
 import json
 import math
+
+from inputs import SoilType
 
 # |I_xy| threshold above which the FULL biaxial formula is used
 # (peer control 3, guard 2 - verbatim threshold).
@@ -346,11 +351,6 @@ def analyze_group(raw_group, payload):
                  and abs(sum_Py - meta["M_x_kNm"]) <= tol_m)
 
     s_min = min_spacing(pts)
-    # Preventive advisory (peer review item 3): rocks socket + T_crit > 0
-    # with the uplift upgrades OFF - warn about possible cone overlap.
-    advisory, adv_warn = preventive_cone_advisory(payload, s_min, T_crit)
-    if adv_warn:
-        warnings.append(adv_warn)
     if n > 100:
         warnings.append(
             f"Large group ({n} piles) - the rigid-cap MVP is validated on "
@@ -428,7 +428,6 @@ def analyze_group(raw_group, payload):
         "s_min_m": s_min,
         "uplift_pile_active": bool(P_min < 0.0 or T_crit > 0.0),
         "cone_overlap": None,
-        **({"cone_overlap_advisory": advisory} if advisory else {}),
         "warnings": warnings,
         "notes": notes,
     }
@@ -484,50 +483,62 @@ def attach_cone_overlap(group_info, uplift_detail):
         group_info["warnings"].append(group_info["cone_overlap"]["note"])
 
 
-def preventive_cone_advisory(payload, s_min, T_crit):
+def rock_socket_length(layers, pile):
+    """Length (m) of ROCK layers in contact with the pile shaft - the same
+    segments the engine integrates for the uplift breakout cone
+    (geotechnical_pro rock_tens).  Uses the ENGINE pile object, so the
+    payload key contract (cut_off/ground/gwt) is honoured exactly."""
+    top_depth = abs(pile.cut_off_level - pile.ground_level)
+    toe_depth = abs(pile.toe_level - pile.ground_level)
+    L_s = 0.0
+    for lay in layers or []:
+        if lay.soil_type != SoilType.ROCK:
+            continue
+        z1 = max(lay.depth_top, top_depth)
+        z2 = min(lay.depth_bottom, toe_depth)
+        if z2 > z1:
+            L_s += z2 - z1
+    return L_s
+
+
+def attach_preventive_advisory(group_info, payload, layers, pile):
     """Peer review item 3 (post 3-a review): PREVENTIVE advisory only.
 
     When T_crit > 0 and the pile is socketed into a rock layer while the
     Phase 1-b uplift upgrades are OFF, the redirected run contains NO
     breakout cone (uplift_detail stays None), so attach_cone_overlap has
     nothing to check.  This helper estimates the Tomlinson frustum top
-    radius  R_top = D/2 + L_s*tan(30 deg)  straight from the raw payload
-    (L_s = the rock contact length the engine would integrate) purely to
-    warn that adjacent cones may overlap.  It changes NO computed number.
+    radius  R_top = D/2 + L_s*tan(30 deg)  from the ENGINE pile geometry
+    and the built layers (L_s = rock contact length the engine would
+    integrate) purely to warn that adjacent cones may overlap.  It
+    changes NO computed number.
 
     Skipped entirely when: T_crit <= 0, s_min is unknown (single pile),
-    or uplift_upgrades is ON (the REAL cone check then runs post-run and
-    a duplicate advisory would be noise).
+    L_s <= 0 (no rock contact), or uplift_upgrades is ON (the REAL cone
+    check then runs post-run and a duplicate advisory would be noise).
 
-    Returns (advisory_dict_or_None, warning_or_None)."""
-    if not T_crit or T_crit <= 0.0:
-        return None, None
+    Post-run call - sets group_info["cone_overlap_advisory"] and appends
+    the warning to group_info["warnings"] when the cones overlap."""
+    if not isinstance(group_info, dict):
+        return
+    T_crit = float(group_info.get("T_crit_kN", 0.0) or 0.0)
+    if T_crit <= 0.0:
+        return
+    s_min = group_info.get("s_min_m")
     if not s_min or s_min <= 0.0:
-        return None, None
+        return
     settings = payload.get("settings", {}) or {}
     if bool(settings.get("uplift_upgrades", False)):
-        return None, None          # real cone check runs post-run instead
-    geom = payload.get("geometry", {}) or {}
-    D_m = _f(geom.get("dia"), 700.0) / 1000.0
-    length = _f(geom.get("length"), 0.0)
-    top_depth = abs(_f(geom.get("cut_off_level"), 0.0)
-                    - _f(geom.get("ground_level"), 0.0))
-    toe_depth = top_depth + max(0.0, length)
-    if toe_depth <= top_depth or D_m <= 0.0:
-        return None, None
-    L_s = 0.0
-    for lay in payload.get("layers", []) or []:
-        if str(lay.get("type", "")).strip().lower() != "rock":
-            continue
-        z1 = max(_f(lay.get("top"), 0.0), top_depth)
-        z2 = min(_f(lay.get("bottom"), 0.0), toe_depth)
-        if z2 > z1:
-            L_s += z2 - z1
+        return          # real cone check runs post-run instead
+    D_m = pile.diameter / 1000.0
+    if D_m <= 0.0:
+        return
+    L_s = rock_socket_length(layers, pile)
     if L_s <= 0.0:
-        return None, None
+        return
     r_top = D_m / 2.0 + L_s * math.tan(math.radians(30.0))
     overlaps = 2.0 * r_top > float(s_min)
-    advisory = {
+    group_info["cone_overlap_advisory"] = {
         "checked": True,
         "advisory_only": True,
         "uplift_upgrades": False,
@@ -547,4 +558,6 @@ def preventive_cone_advisory(payload, s_min, T_crit):
             f"{2.0 * r_top:.2f} m <= s_min = {float(s_min):.2f} m with "
             f"L_s = {L_s:.2f} m, theta = 30 deg)."),
     }
-    return advisory, (advisory["note"] if overlaps else None)
+    if overlaps:
+        group_info["warnings"].append(
+            group_info["cone_overlap_advisory"]["note"])
