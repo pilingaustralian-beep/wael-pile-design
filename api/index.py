@@ -50,6 +50,7 @@ from structural import (
 )
 from reese_matlock import moment_and_distribution, head_moment_coef
 import py_bridge
+import pile_group
 
 ENGINE_VERSION = "v2.7"
 WEB_VERSION = "v3.3.0"
@@ -333,6 +334,18 @@ def _translate_segments(segments):
 def _compute_all(payload: dict) -> dict:
     """Single engine run feeding BOTH the on-screen result and the printable
     report, so the two can never disagree."""
+    # Phase 3 / T1 (additive, api/pile_group.py): when payload.group.enabled
+    # is true the engine run below is REDIRECTED to the CRITICAL pile of the
+    # rigid-cap distribution (max P_i, per-pile V_i = H/n, uplift-pile
+    # tension via the existing Phase 1-b + g9 machinery) and the distribution
+    # itself is attached to the context under "group".  Payloads WITHOUT the
+    # group key - or with enabled=false - take exactly the v3.3.0 path
+    # (byte-identical responses, golden SHA parity gates).
+    group_info = None
+    if pile_group.is_enabled(payload.get("group")):
+        group_info = pile_group.analyze_group(payload["group"], payload)
+        payload = pile_group.critical_payload(payload, group_info)
+
     layers = build_layers(payload)
     pile, loads, options, dia, fcu, fy = build_core_objects(payload)
     geo = calculate_layered_bearing(layers, pile, loads, options)
@@ -598,7 +611,7 @@ def _compute_all(payload: dict) -> dict:
         "nm_diagram": {"N": [_py(x) for x in N_pts], "M": [_py(x) for x in M_pts]},
     }
 
-    return {
+    ctx = {
         "layers_obj": layers,
         "layers_clean": [_clean_layer(raw) for raw in payload.get("layers", [])],
         "ignored_flags": [bool(l.ignore_skin_friction) for l in layers],
@@ -613,13 +626,22 @@ def _compute_all(payload: dict) -> dict:
         "required_tension_fos": req_t_fos,
         "toe_note": toe_note,
     }
+    if group_info is not None:
+        # Peer open point 8: rock uplift cone-overlap warning - post-run,
+        # the cone geometry (R_top) only exists inside the run's uplift_detail.
+        try:
+            pile_group.attach_cone_overlap(group_info, geo.get("uplift_detail"))
+        except Exception:  # auxiliary warning - never block the run
+            pass
+        ctx["group"] = group_info
+    return ctx
 
 
 def action_calculate(payload: dict):
     c = _compute_all(payload)
     geo, structural, lateral = c["geo"], c["structural"], c["lateral"]
     fos_req = c["options"].fos_geotech
-    return {
+    resp = {
         "ok": True,
         "action": "calculate",
         "engine": ENGINE_VERSION,
@@ -652,6 +674,11 @@ def action_calculate(payload: dict):
         "structural": structural,
         "lateral": lateral,
     }
+    # Phase 3 / T1: additive group block - absent ENTIRELY without the group
+    # key, so non-group responses stay byte-identical (golden parity gates).
+    if c.get("group") is not None:
+        resp["group"] = c["group"]
+    return resp
 
 
 def action_report(payload: dict):
