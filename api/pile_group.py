@@ -387,6 +387,8 @@ def analyze_group(raw_group, payload):
         "M_y_kNm": meta["M_y_kNm"],
         "M_x_kNm": meta["M_x_kNm"],
         "distribution_mode": meta["mode"],
+        **({"unresisted_moment_kNm": meta["unresisted_moment_kNm"]}
+           if "unresisted_moment_kNm" in meta else {}),
         "piles": piles,
         "P_max_kN": P_max,
         "P_min_kN": P_min,
