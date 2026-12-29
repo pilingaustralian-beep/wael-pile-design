@@ -53,6 +53,7 @@ import py_bridge
 import pile_group
 import pile_group_capacity
 import pile_group_settlement
+import pile_group_lateral
 
 ENGINE_VERSION = "v2.7"
 WEB_VERSION = "v3.3.0"
@@ -661,6 +662,16 @@ def _compute_all(payload: dict) -> dict:
             pile_group_settlement.attach_settlement(payload_root,
                                                     group_info,
                                                     layers, pile)
+        except Exception:  # auxiliary analysis - never block the run
+            pass
+        # Phase 3 / T4 (3-d): lateral group (AASHTO p-multipliers) -
+        # additive block.  payload_root again (group.lateral options),
+        # plus the engine options and the critical-pile lateral dict for
+        # the unreduced modes.
+        try:
+            pile_group_lateral.attach_lateral(payload_root, group_info,
+                                              layers, pile, options,
+                                              lateral)
         except Exception:  # auxiliary analysis - never block the run
             pass
         ctx["group"] = group_info
