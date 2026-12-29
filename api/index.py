@@ -52,6 +52,7 @@ from reese_matlock import moment_and_distribution, head_moment_coef
 import py_bridge
 import pile_group
 import pile_group_capacity
+import pile_group_settlement
 
 ENGINE_VERSION = "v2.7"
 WEB_VERSION = "v3.3.0"
@@ -343,6 +344,10 @@ def _compute_all(payload: dict) -> dict:
     # group key - or with enabled=false - take exactly the v3.3.0 path
     # (byte-identical responses, golden SHA parity gates).
     group_info = None
+    payload_root = payload          # ORIGINAL payload (the redirect below
+    # replaces `payload` with a copy whose group is stripped to
+    # {"enabled": False} - post-run group modules that need raw group
+    # keys (3-c settlement options) must receive payload_root).
     if pile_group.is_enabled(payload.get("group")):
         group_info = pile_group.analyze_group(payload["group"], payload)
         payload = pile_group.critical_payload(payload, group_info)
@@ -646,6 +651,16 @@ def _compute_all(payload: dict) -> dict:
         try:
             pile_group_capacity.attach_capacity(payload, group_info, geo,
                                                 layers, pile)
+        except Exception:  # auxiliary analysis - never block the run
+            pass
+        # Phase 3 / T3 (3-c): group settlement (equivalent raft on the
+        # SERVICE P_group) - additive block.  Receives the ORIGINAL
+        # payload (payload_root): the redirected copy strips payload.group
+        # so the group.settlement options would be lost.
+        try:
+            pile_group_settlement.attach_settlement(payload_root,
+                                                    group_info,
+                                                    layers, pile)
         except Exception:  # auxiliary analysis - never block the run
             pass
         ctx["group"] = group_info
