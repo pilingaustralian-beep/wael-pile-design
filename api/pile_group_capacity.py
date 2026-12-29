@@ -23,8 +23,14 @@ Three candidate capacities are computed; Q_group = min(all):
        theta = atan(D/s) in degrees, m x n = pile counts per direction.
        Plan checks: 3x3@3D=0.727, 2x2@3D=0.795, 4x4@3D=0.693,
                     2x3@3D=0.761, 3x3@2D=0.606.
-     eta is applied to the SAND shaft component ONLY (classical use):
-       Q_cl = eta*n*Qs_sand + n*(Qu - Qs_sand)
+     eta SCOPE (peer review 2026-12-29): Converse-Labarre is a SAND-group
+     rule, so eta is scoped by the layer carrying the pile TOE:
+       base CLAY/ROCK : Q_cl = eta*n*Qs_sand + n*(Qu - Qs_sand)
+         (sand SHAFT only - the rock toe bearing is never reduced and the
+          clay shaft/toe belong to the block-failure mechanism domain)
+       base SAND      : Q_cl = eta*n*(Qs_sand + Qb) + n*(Qu - Qs_sand - Qb)
+         (the SAND toe bearing is reduced TOO - the stress bulbs under
+          adjacent toes overlap at s < 3D as well)
      (a clay-only profile therefore keeps Q_cl = Q_single_sum - block
      failure is the clay mechanism, not CL).
      FREE layouts: Converse-Labarre is DISABLED with an explicit note
@@ -43,17 +49,22 @@ Three candidate capacities are computed; Q_group = min(all):
        engine used (geo.Segments fs_kpa, including the sand critical-depth
        cap and socket-mode zeros) - no re-derivation, zero divergence.
      - Base unit resistance q_b,base:
-         CLAY base  : Cu_base * N_c   with Skempton (1951):
-             N_c = min( 5*(1 + 0.2*L_B/B_B)*(1 + 0.2*D_B/B_B), 9.0 )
-             B_B = SHORTER side, L_B = LONGER side, D_B = depth of the
-             block base below ground surface (= pile toe depth here).
-             Plan reference checks: square block with D_B = B_B -> 7.2;
-             deep square (D_B/B_B >= 2.5) -> capped 9.0.
-             NOTE: the plan text wrote the first factor as (1+0.2*B_B/L_B)
-             and the second as (1+0.2*L/B_B); the implemented form is
-             Skempton's canonical one - for square blocks (all plan
-             examples) the two readings agree, and both plan reference
-             numbers (7.2 / 9.0) are reproduced EXACTLY (gates g3).
+         CLAY base  : Cu_base * N_c   with Skempton (1951), PEER-CORRECTED
+             canonical form (external review 2026-12-29, four independent
+             sources; the previously implemented reading was INVERTED):
+             N_c = 5 * (1 + 0.2*B_B/L_B) * min(1 + 0.2*D_B/B_B, 1.5)
+             B_B = SHORTER side, L_B = LONGER side (B_B/L_B <= 1),
+             D_B = depth of the block base below ground surface
+             (= pile toe depth here).  The 1.5 cap sits on the DEPTH
+             factor, NOT on the final N_c: deep strip -> 7.5,
+             deep square -> 9.0, square D_B = B_B -> 7.2, deep 1:3
+             rectangle (D_B/B_B = 3) -> 8.0, shallow square
+             (D_B = 0.5*B_B) -> 6.6, surface square -> 6.0.
+             HISTORY: the first implementation wrote the shape factor as
+             (1 + 0.2*L_B/B_B) and capped the RESULT at 9.0 - a shallow
+             1:10 strip returned 9.0 instead of ~5.1 (+76%,
+             unconservative).  Caught by the external review; gates g3
+             now pin the canonical boundary values.
          SAND/ROCK base : the engine's per-area toe resistance
              (geo.Qb / geo.Ab_m2) applied on A_B  (peer instruction).
      - Socket-mode note: layers above the first rock carry f_s = 0 on the
@@ -85,15 +96,20 @@ def converse_labarre(m, n, D_m, s_m):
 
 
 def skempton_nc(B_B, L_B, D_B):
-    """Skempton (1951) bearing capacity factor for the clay block base (-):
-    N_c = min(5*(1 + 0.2*L/B)*(1 + 0.2*D/B), 9.0), B = shorter side.
-    Square block with D_B = B_B -> 7.2; deep square (D_B/B_B >= 2.5) ->
-    capped 9.0 (plan reference checks, gates g3)."""
+    """Skempton (1951) bearing capacity factor for the clay block base (-).
+    PEER-CORRECTED canonical form (external review 2026-12-29, four
+    independent sources - the first implementation had it INVERTED):
+        N_c = 5 * (1 + 0.2*B/L) * min(1 + 0.2*D/B, 1.5)
+    B = SHORTER side, L = LONGER side (B/L <= 1), D = block base depth
+    below ground.  The 1.5 cap sits on the DEPTH factor, not on N_c:
+    deep strip -> 7.5, deep square -> 9.0, square D=B -> 7.2,
+    deep 1:3 rectangle (D/B = 3) -> 8.0, shallow square (D = 0.5B) -> 6.6
+    (gates g3 pin all of these)."""
     b = min(B_B, L_B)
     l = max(B_B, L_B)
     if b <= 0.0 or l <= 0.0 or D_B <= 0.0:
         return None
-    return min(5.0 * (1.0 + 0.2 * l / b) * (1.0 + 0.2 * D_B / b), 9.0)
+    return 5.0 * (1.0 + 0.2 * b / l) * min(1.0 + 0.2 * D_B / b, 1.5)
 
 
 # --------------------------------------------------------- block geo ----
@@ -186,6 +202,25 @@ def _capacity(payload, group_info, geo, layers, pile):
         else:
             Qs_non_sand += qs_seg
 
+    # base layer = the layer containing the pile toe (built layers passed
+    # in from the engine call site - same objects the engine iterated).
+    # Located BEFORE the eta path because the eta SCOPE depends on it.
+    base_layer = None
+    for lay in layers:
+        if lay.depth_top <= toe_depth <= lay.depth_bottom:
+            base_layer = lay
+    base_type = (base_layer.soil_type.value
+                 if base_layer is not None else None)
+
+    # eta scope (peer review 2026-12-29): CL reduces the SAND shaft always;
+    # it additionally reduces the SAND toe bearing when the toe sits in a
+    # sand layer (overlapping stress bulbs under adjacent toes at s < 3D);
+    # the ROCK toe bearing and the clay components (block-mechanism domain)
+    # are NEVER reduced.
+    eta_scope = "sand_shaft"
+    if base_type == SoilType.SAND.value:
+        eta_scope = "sand_shaft+sand_toe"
+
     # ---- 2) sand efficiency path --------------------------------------
     s_ratio = s_min / D_m
     eta_val, eta_basis = 1.0, "unity_3d"
@@ -204,14 +239,20 @@ def _capacity(payload, group_info, geo, layers, pile):
         if nx >= 1 and ny >= 1 and nx * ny == n:
             eta_val = converse_labarre(nx, ny, D_m, s_min)
             eta_basis = "cl_sand"
+            scope_txt = (
+                "the SAND shaft AND the SAND toe bearing (overlapping "
+                "stress bulbs under adjacent toes at s < 3D)"
+                if eta_scope == "sand_shaft+sand_toe" else
+                "the SAND shaft component only (toe not in sand - the rock "
+                "toe bearing is never reduced)")
             eta_note = (f"Converse-Labarre on {nx}x{ny} at s/D = "
                         f"{s_ratio:.2f} < 3: eta = {eta_val:.4f} applied "
-                        "to the SAND shaft component only.")
+                        f"to {scope_txt}.")
             warnings.append(
                 f"Group spacing s_min/D = {s_ratio:.2f} is BELOW 3D: the "
                 f"Converse-Labarre efficiency eta = {eta_val:.3f} was "
-                "applied to the sand shaft component - verify with a "
-                "specialised group analysis for critical projects.")
+                f"applied to {scope_txt} - verify with a specialised group "
+                "analysis for critical projects.")
         else:
             eta_basis = "free_no_cl"
             eta_note = ("Non-rectangular group at s < 3D: Converse-Labarre "
@@ -225,14 +266,18 @@ def _capacity(payload, group_info, geo, layers, pile):
             eta_note = (f"s_min/D = {s_ratio:.2f} >= 3: eta = 1.0 per the "
                         f"approved rule (Converse-Labarre would give "
                         f"{cl_would:.3f} - not applied).")
-    out["eta"] = {"value": eta_val, "basis": eta_basis,
+    out["eta"] = {"value": eta_val, "basis": eta_basis, "scope": eta_scope,
                   **({"cl_would_be": cl_would} if cl_would is not None
                      and eta_basis == "unity_3d" else {}),
                   "note": eta_note}
 
-    q_cl = eta_val * n * Qs_sand + n * (Qu - Qs_sand)
+    if eta_scope == "sand_shaft+sand_toe":
+        q_cl = (eta_val * n * (Qs_sand + Qb_single)
+                + n * (Qu - Qs_sand - Qb_single))
+    else:
+        q_cl = eta_val * n * Qs_sand + n * (Qu - Qs_sand)
     if abs(q_cl - q_single_sum) <= 1e-9 * max(1.0, abs(q_single_sum)):
-        q_cl = q_single_sum           # no sand shaft -> CL has no effect
+        q_cl = q_single_sum           # no sand component -> CL has no effect
 
     # ---- 3) layered block failure (ALWAYS, peer decision) -------------
     B_B, L_B, O_B, A_B = block_geometry(pts, D_m)
@@ -248,13 +293,8 @@ def _capacity(payload, group_info, geo, layers, pile):
             continue
         Qs_blk += fs * O_B * dz
 
-    # base layer = the layer containing the pile toe (built layers passed
-    # in from the engine call site - same objects the engine iterated)
-    base_layer = None
-    for lay in layers:
-        if lay.depth_top <= toe_depth <= lay.depth_bottom:
-            base_layer = lay
-    base_type = None
+    # base layer/type were located BEFORE the eta path (eta scope); the
+    # base unit resistance q_b is computed here (needs N_c from above).
     q_b_base = 0.0
     base_note = ""
     if base_layer is not None:
