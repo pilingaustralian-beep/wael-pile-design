@@ -551,6 +551,164 @@ def build_report(c, payload, study=None):
                           "service crack check (§4.6)." + ((" " + _esc(dn["note"])) if dn.get("note") else "")))
             b.append(verdict(True, f"Dragload Q<sub>drag</sub> = {_f(dn['Q_drag_kn'], 1)} kN acts at the neutral plane; "
                              "the structural checks above already include it."))
+    # Phase 3 (3-e): pile group subsections 4.9 / 4.10 / 4.11 - appended ONLY
+    # when payload.group.enabled is true (c["group"] exists from the engine
+    # run).  Without the group key NOTHING is appended and the report is
+    # byte-identical to the pre-3-e output (baseline SHA parity gates).
+    grp = c.get("group")
+    if grp is not None:
+        cap = grp.get("capacity") or {}
+        grp_set = grp.get("settlement") or {}
+        grp_lat = grp.get("lateral") or {}
+        eta = cap.get("eta") or {}
+        blk = cap.get("block") or {}
+        P_group = grp.get("P_group_kN", 0.0)
+        Q_group = cap.get("Q_group_kN")
+        fos_group = (Q_group / P_group) if (Q_group is not None and P_group > 0) else None
+        GOV_EN = {"single_sum": "sum of the single-pile capacities (s ≥ 3D, no reduction applies)",
+                  "cl_sand": "Converse–Labarre sand reduction",
+                  "block": "layered block failure"}
+        b.append(p("<b>4.9 Pile group capacity, efficiency &amp; block failure (Phase 3, peer-approved)</b>"))
+        b.append(eq(f"Rigid cap ({grp.get('distribution_mode')} mode): P<sub>i</sub> = P/n + "
+                    f"(P·e<sub>x</sub>)·x<sub>i</sub>/Σx² + (P·e<sub>y</sub>)·y<sub>i</sub>/Σy²,  "
+                    f"V<sub>i</sub> = H/n;  n = {grp.get('n_piles')} piles, "
+                    f"P<sub>group</sub> = {_f(P_group, 1)} kN, e<sub>x</sub> = {_f(grp.get('ex_m', 0), 2)} m, "
+                    f"e<sub>y</sub> = {_f(grp.get('ey_m', 0), 2)} m;  "
+                    f"T<sub>crit</sub> = max(max(0, −min P<sub>i</sub>), T/n) = {_f(grp.get('T_crit_kN', 0), 1)} kN "
+                    "(separate uplift envelope, peer-reviewed - never summed with P)"))
+        eqd = grp.get("equilibrium") or {}
+        b.append(eq(f"Equilibrium identities (exact on centered coordinates): Σ P<sub>i</sub> = "
+                    f"{_f(eqd.get('sum_P_kN', 0), 1)} kN = P;  Σ P<sub>i</sub>·x<sub>i</sub> = "
+                    f"{_f(eqd.get('sum_Px_kNm', 0), 1)} kN·m = M<sub>y</sub>;  Σ P<sub>i</sub>·y<sub>i</sub> = "
+                    f"{_f(eqd.get('sum_Py_kNm', 0), 1)} kN·m = M<sub>x</sub>"))
+        _pile_rows = []
+        for _pi in grp.get("piles") or []:
+            _flag = {"max": "MAX P", "tension": "UPLIFT", "max+tension": "MAX P + UPLIFT"}.get(
+                _pi.get("flag"), "")
+            _pile_rows.append([str((_pi.get("i", 0)) + 1), _f(_pi.get("x_m", 0), 2), _f(_pi.get("y_m", 0), 2),
+                               _f(_pi.get("P_i_kN", 0), 1), _f(_pi.get("V_i_kN", 0), 1),
+                               _esc(_pi.get("row_class") or "—"),
+                               _f(_pi["pm_lateral"], 2) if _pi.get("pm_lateral") is not None else "—",
+                               _flag])
+        b.append(table(["Pile #", "x (m)", "y (m)", "P<sub>i</sub> (kN)", "V<sub>i</sub> (kN)",
+                        "Row class (3-d)", "p<sub>m</sub>", "Flag"], _pile_rows))
+        b.append(note(f"The geotech/structural results of sections 3–4 are the FULL single-pile analysis of the "
+                      f"CRITICAL pile (max P<sub>i</sub> = {_f(grp.get('P_max_kN', 0), 1)} kN, "
+                      f"P<sub>i</sub> # {(grp.get('i_max', 0)) + 1}) with the per-pile share "
+                      f"V<sub>i</sub> = H/n."))
+        b.append(eq(f"Efficiency: η = <b>{_f(eta.get('value', 1.0), 4)}</b> "
+                    f"(basis: {_esc(eta.get('basis', '—'))}, scope: {_esc(eta.get('scope') or 'n/a')})"))
+        if eta.get("note"):
+            b.append(note(_esc(eta["note"])))
+        _cand = cap.get("candidates_kN") or {}
+        if _cand:
+            b.append(table(["Group capacity candidate", "Q (kN)", "Governing?"], [
+                ["Sum of single-pile capacities Σ Q<sub>u,i</sub>", _f(_cand.get("single_sum", 0), 1),
+                 "← <b>governing (minimum)</b>" if cap.get("governing") == "single_sum" else ""],
+                ["Converse–Labarre sand-reduced group", _f(_cand.get("cl_sand", 0), 1),
+                 "← <b>governing (minimum)</b>" if cap.get("governing") == "cl_sand" else ""],
+                ["Layered block failure", _f(_cand.get("block", 0), 1),
+                 "← <b>governing (minimum)</b>" if cap.get("governing") == "block" else ""],
+            ]))
+        if blk:
+            b.append(eq(f"Block geometry: B<sub>B</sub> × L<sub>B</sub> = {_f(blk.get('B_B_m', 0), 2)} × "
+                        f"{_f(blk.get('L_B_m', 0), 2)} m, perimeter O<sub>B</sub> = {_f(blk.get('O_B_m', 0), 2)} m, "
+                        f"A<sub>B</sub> = {_f(blk.get('A_B_m2', 0), 2)} m², base depth D<sub>B</sub> = "
+                        f"{_f(blk.get('D_B_m', 0), 2)} m ({_esc(blk.get('base_type') or '—')} layer "
+                        f"'{_esc(blk.get('base_layer') or '—')}');  "
+                        f"Skempton N<sub>c</sub> = {_f(blk['N_c'], 3)}" if blk.get("N_c") is not None else
+                        f"Block geometry: B<sub>B</sub> × L<sub>B</sub> = {_f(blk.get('B_B_m', 0), 2)} × "
+                        f"{_f(blk.get('L_B_m', 0), 2)} m, O<sub>B</sub> = {_f(blk.get('O_B_m', 0), 2)} m, "
+                        f"A<sub>B</sub> = {_f(blk.get('A_B_m2', 0), 2)} m²"))
+            b.append(eq(f"<b>Q<sub>blk</sub> = Σ f<sub>s,i</sub>·O<sub>B</sub>·Δz + q<sub>b,base</sub>·A<sub>B</sub> = "
+                        f"{_f(blk.get('Qs_block_kN', 0), 1)} + {_f(blk.get('Qb_block_kN', 0), 1)} = "
+                        f"{_f(blk.get('Qs_block_kN', 0) + blk.get('Qb_block_kN', 0), 1)} kN</b> "
+                        f"(q<sub>b,base</sub> = {_f(blk.get('q_b_base_kPa', 0), 1)} kPa on the block area)"))
+        if Q_group is not None:
+            b.append(eq(f"<b>Q<sub>group</sub> = min(candidates) = {_f(Q_group, 1)} kN "
+                        f"({GOV_EN.get(cap.get('governing'), cap.get('governing'))})</b>"))
+            if fos_group is not None:
+                b.append(eq(f"Group FoS = Q<sub>group</sub> / P<sub>group</sub> = {_f(Q_group, 1)} / "
+                            f"{_f(P_group, 1)} = <b>{fos_group:.3f}</b> (required ≥ {_f(fos_req)})"))
+                b.append(verdict(fos_group >= fos_req,
+                                 (f"Group geotechnical FoS {fos_group:.3f} ≥ {_f(fos_req)} - group capacity ADEQUATE."
+                                  if fos_group >= fos_req else
+                                  f"Group geotechnical FoS {fos_group:.3f} &lt; {_f(fos_req)} required - INCREASE the "
+                                  "number/spacing/length of the piles.")))
+
+        b.append(p("<b>4.10 Group settlement - equivalent raft on the SERVICE P<sub>group</sub> (Phase 3, peer-approved)</b>"))
+        b.append(eq(f"Equivalent raft at z<sub>raft</sub> = {_f(grp_set.get('z_raft_m', 0), 2)} m "
+                    f"({_esc(grp_set.get('z_raft_basis') or '')});  spread rule: "
+                    f"{_esc(grp_set.get('spread') or '—')};  "
+                    f"B<sub>raft</sub> × L<sub>raft</sub> = {_f(grp_set.get('B_raft_m', 0), 2)} × "
+                    f"{_f(grp_set.get('L_raft_m', 0), 2)} m (A = {_f(grp_set.get('A_raft_m2', 0), 2)} m²)"))
+        b.append(eq(f"Stress increment below the raft: Δσ(z) = P<sub>group</sub> / [(B<sub>raft</sub>+z)·(L<sub>raft</sub>+z)] "
+                    f"= {_f(P_group, 1)} / ({_f(grp_set.get('B_raft_m', 0), 2)}+z)·({_f(grp_set.get('L_raft_m', 0), 2)}+z);  "
+                    f"Δσ(z<sub>raft</sub>) = {_f(grp_set.get('dsigma_raft_kPa', 0), 2)} kPa;  "
+                    f"integration stops at Δσ ≤ 0.10·σ′<sub>v</sub>, at an incompressible rock top (no usable "
+                    f"e<sub>s</sub>) or at the profile end"))
+        _stp = grp_set.get("stop") or {}
+        b.append(eq(f"Slices integrated: {grp_set.get('n_slices', 0)} (Δz ≤ {_f(grp_set.get('dz_max_m', 1), 1)} m);  "
+                    f"stop: {_esc(_stp.get('reason', '—'))} at z = {_f(_stp.get('z_stop_m', 0), 2)} m"))
+        b.append(eq(f"<b>S<sub>group</sub> = Σ slices = {_f(grp_set.get('S_group_mm', 0), 2)} mm</b> "
+                    f"(P<sub>group</sub> is the SERVICE load - never Q<sub>group</sub>)"))
+        _skip_clay = grp_set.get("clay_layers_skipped") or []
+        if _skip_clay:
+            b.append(note("<b>UNDERESTIMATE warning:</b> clay layer(s) " + _esc(", ".join(_skip_clay)) +
+                          " carry no mv and no C<sub>c</sub>/e<sub>0</sub> in the payload - their consolidation "
+                          "settlement was SKIPPED (no invented defaults). Enter mv (1/kPa) or C<sub>c</sub>+e<sub>0</sub> "
+                          "per layer for a complete integration."))
+        if _stp.get("reason") == "profile_end":
+            b.append(note("The layer profile ends before the stress increment decayed to 10% of σ′<sub>v</sub>: "
+                          "the reported S<sub>group</sub> is a LOWER BOUND - extend the layer profile for a "
+                          "complete integration."))
+        b.append(note("C<sub>c</sub>/e<sub>0</sub> path assumes a normally-consolidated (NC) clay; for "
+                      "over-consolidated clays enter mv instead. Sand/granular slices use the layer E<sub>s</sub> "
+                      "elastically."))
+
+        b.append(p("<b>4.11 Group lateral response - AASHTO p-multipliers on the FULL p–y curve (Phase 3, peer-approved)</b>"))
+        b.append(eq(f"Per-pile lateral share H<sub>i</sub> = H/n = {_f(grp.get('H_group_kN', 0), 1)} / "
+                    f"{grp.get('n_piles')} = {_f(grp_lat.get('H_i_kN', 0), 2)} kN (NET share);  "
+                    f"the accidental out-of-plumb (e = 75 mm) and the 3%·P / P/75 lateral checks stay in the "
+                    "3-a critical-pile run"))
+        _pmt = grp_lat.get("pm_table")
+        if _pmt:
+            b.append(eq(f"AASHTO p-multipliers at s<sub>min</sub>/D = "
+                        f"{_f(grp_lat.get('s_over_D') or 0, 2)}: row 1 = {_f(_pmt.get('row1', 1), 2)}, "
+                        f"row 2 = {_f(_pmt.get('row2', 1), 2)}, rows 3+ = {_f(_pmt.get('row3plus', 1), 2)} "
+                        f"({_esc(_pmt.get('regime', ''))})"))
+        if grp_lat.get("mode") == "unreduced":
+            b.append(note(f"lateral_method = '{_esc(grp_lat.get('lateral_method', ''))}': the p-multipliers apply to "
+                          "py_nonlinear ONLY - this mode is NOT reduced by p<sub>m</sub>; the reported envelope is "
+                          "the critical-pile result, unreduced. The row classes and p<sub>m</sub> values are "
+                          "reported for information."))
+        else:
+            b.append(note("p<sub>group</sub>(y) = p<sub>m</sub> · p<sub>single</sub>(y) on the FULL p–y curve "
+                          "(secant stiffness k<sub>sec</sub> scales by the same p<sub>m</sub>: initial slope "
+                          "k·z and p<sub>u</sub> reduce together); ROCK nodes are never reduced."))
+        _cls_rows = []
+        for _cl in grp_lat.get("classes") or []:
+            _cls_rows.append([_f(_cl.get("pm", 1.0), 2), _esc(", ".join(_cl.get("classes") or [])),
+                              _f(_cl.get("y0_mm"), 2) if _cl.get("y0_mm") is not None else "—",
+                              _f(_cl.get("Mmax_kNm"), 1) if _cl.get("Mmax_kNm") is not None else "—",
+                              ("PASS" if _cl.get("converged") else "FAIL") if _cl.get("solved") else "—",
+                              _esc(", ".join(str(_k + 1) for _k in (_cl.get("piles") or [])))])
+        if _cls_rows:
+            b.append(table(["p<sub>m</sub>", "Row class(es)", "y<sub>0</sub> (mm)", "M<sub>max</sub> (kN·m)",
+                            "Converged", "Pile #"], _cls_rows))
+        b.append(eq(f"Envelope: y<sub>0,env</sub> = {_f(grp_lat.get('y0_env_mm'), 2)} mm, "
+                    f"M<sub>max,env</sub> = {_f(grp_lat.get('Mmax_env_kNm'), 1)} kN·m"
+                    + (f" (governing p<sub>m</sub> = {_f(grp_lat.get('governing_pm'), 2)}, class "
+                       f"'{_esc(grp_lat.get('governing_class') or '—')}')" if grp_lat.get("governing_pm") is not None else "")
+                    + f";  converged = {'YES' if grp_lat.get('converged') else 'NO - results indicative only'}"))
+        _rev = grp_lat.get("reversal") or {}
+        if _rev.get("note"):
+            b.append(note(_esc(_rev["note"])))
+        for _w in (grp_lat.get("warnings") or []):
+            b.append(note("<b>Warning:</b> " + _esc(_w)))
+        b.append(note("Pile-cap structural design (cap bending/shear/punching) is DEFERRED to the later "
+                      "cap-3b task - this report covers the geotechnical group behavior and the per-pile "
+                      "structural checks only."))
     sec("Structural Design", b)
 
     # ============================================= 5. settlement ==========
@@ -612,6 +770,32 @@ def build_report(c, payload, study=None):
                 st["slender"]["ok"])] if st.get("slender") is not None else []),
         vrow("Link spacing", f"≤ {_f(sp_lim, 0)} mm", f"{_f(stirrup_sp, 0)} mm", st["stirrup"]["ok"]),
     ]
+    # Phase 3 (3-e): group summary rows - appended ONLY with the group enabled
+    # (informational, same pattern as the downdrag / slenderness rows).
+    if c.get("group") is not None:
+        _cap = c["group"].get("capacity") or {}
+        _Qg = _cap.get("Q_group_kN")
+        _Pg = c["group"].get("P_group_kN", 0.0)
+        _fsg = (_Qg / _Pg) if (_Qg is not None and _Pg > 0) else None
+        _latg = c["group"].get("lateral") or {}
+        checks.append(vrow(
+            "Group capacity FoS (Q<sub>group</sub>/P<sub>group</sub>)",
+            f"≥ {_f(fos_req)}" if _fsg is not None else "—",
+            (f"{_fsg:.3f} ({_f(_Qg, 0)} / {_f(_Pg, 0)} kN, governing: "
+             f"{_esc(_cap.get('governing') or '—')})" if _fsg is not None else "—"),
+            (_fsg >= fos_req) if _fsg is not None else True))
+        checks.append(vrow(
+            "Group settlement (equivalent raft)",
+            "report / judge",
+            (f"S<sub>group</sub> = {_f(c['group'].get('settlement', {}).get('S_group_mm', 0), 2)} mm"
+             + (f" (LOWER BOUND)" if c["group"].get("settlement", {}).get("stop", {}).get("reason") == "profile_end" else "")),
+            True))
+        checks.append(vrow(
+            "Group lateral (p-multipliers)",
+            "converged" if _latg.get("converged") is not None else "—",
+            (f"y<sub>0,env</sub> = {_f(_latg.get('y0_env_mm'), 2)} mm · M<sub>max,env</sub> = "
+             f"{_f(_latg.get('Mmax_env_kNm'), 1)} kN·m" if _latg.get("y0_env_mm") is not None else "—"),
+            (_latg.get("converged") is not False) if _latg.get("converged") is not None else True))
     all_ok = g["FoS"] >= fos_req and (T <= 0 or g["FoS_tension"] >= fos_t_req) and st["concrete_stress_ok"] \
         and st["utilization_vs_safe"] <= 1.0 and st["rho_ok"] and st["stirrup"]["ok"] \
         and st["shear"]["ok"] and st["nm_check"]["ok"] and (T <= 0 or st["uplift_ok"]) \

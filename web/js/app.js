@@ -1,7 +1,8 @@
-/* Pile Design Suite v3.0 - frontend logic
+/* Pile Design Suite v3.4.0 - frontend logic
    Calls the FastAPI bridge (/api/index) which drives the UNCHANGED v2.7 engine.
    Golden sample = verified Excel methodology case:
-   O600 x 8.0 m, shaft UCS 1500 kPa, toe UCS 1590 kPa -> Qu 3606.4 kN, FoS 2.004. */
+   O600 x 8.0 m, shaft UCS 1500 kPa, toe UCS 1590 kPa -> Qu 3606.4 kN, FoS 2.004.
+   v3.4.0 (3-e): Pile Group card (3-a..3-d) - OFF by default, byte-parity kept. */
 "use strict";
 
 const KN_PER_TON = 9.80665;
@@ -19,6 +20,9 @@ let layers = [];
 let lastResult = null;
 let lastStudy = null;
 let lastReport = null;
+/* Free-layout pile coordinates [x, y] (m) - any origin, the engine re-centers. */
+let groupPoints = [[-2, -2], [0, -2], [2, -2], [-2, 0], [0, 0], [2, 0],
+                   [-2, 2], [0, 2], [2, 2]];
 
 const TYPE_EN = { sand: "Sand", clay: "Clay", rock: "Rock" };
 /* The Streamlit app stores the soil type in Arabic; project JSON files keep
@@ -90,6 +94,72 @@ function renderLayers() {
     el.addEventListener("click", () => { layers.splice(+el.dataset.del, 1); renderLayers(); scheduleStudyRefresh(); });
   });
   renderPyOverrides();
+  renderGroupClay();
+}
+
+/* --------------------------------- pile group card UI (3-e, default OFF) ---- */
+function updateGroupUI() {
+  const on = $("group-enabled").checked;
+  $("group-body").hidden = !on;
+  if (!on) return;
+  const free = $("group-layout").value === "free";
+  ["group-nx", "group-ny", "group-sx", "group-sy"].forEach(id => $(id).disabled = free);
+  $("group-points-wrap").hidden = !free;
+  if (free) renderGroupPoints();
+  renderGroupClay();
+}
+
+function renderGroupPoints() {
+  const body = $("group-points-body");
+  if (!body) return;
+  body.innerHTML = "";
+  groupPoints.forEach((pt, i) => {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td>${i + 1}</td>
+      <td><input type="number" step="0.1" value="${pt[0]}" data-p="${i}" data-c="0"></td>
+      <td><input type="number" step="0.1" value="${pt[1]}" data-p="${i}" data-c="1"></td>
+      <td><button class="del" type="button" data-pdel="${i}" title="Remove pile">×</button></td>`;
+    body.appendChild(tr);
+  });
+  body.querySelectorAll("input").forEach(el => {
+    el.addEventListener("change", () => {
+      const v = parseFloat(el.value);
+      groupPoints[+el.dataset.p][+el.dataset.c] = isFinite(v) ? v : 0;
+    });
+  });
+  body.querySelectorAll("[data-pdel]").forEach(el => {
+    el.addEventListener("click", () => {
+      groupPoints.splice(+el.dataset.pdel, 1);
+      renderGroupPoints();
+    });
+  });
+}
+
+/* mv / Cc / e0 optional per CLAY layer (group settlement 3-c) - stored on the
+   layer objects themselves so export/import travels with the project file. */
+function renderGroupClay() {
+  const body = $("group-clay-body");
+  if (!body) return;
+  body.innerHTML = "";
+  layers.forEach((lyr, i) => {
+    if (lyr.type !== "clay") return;
+    const cell = (key, step) =>
+      `<input type="number" step="${step}" value="${lyr[key] ?? ""}" data-i="${i}" data-k="${key}" placeholder="blank = skip">`;
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td class="name-cell">${lyr.name} <small>(${lyr.top}–${lyr.bottom} m)</small></td>
+      <td>${cell("mv", "0.0001")}</td><td>${cell("Cc", "0.01")}</td><td>${cell("e0", "0.01")}</td>`;
+    body.appendChild(tr);
+  });
+  if (!body.children.length) {
+    body.innerHTML = `<tr><td colspan="4" class="dim">No clay layers in the profile — nothing to consolidate.</td></tr>`;
+    return;
+  }
+  body.querySelectorAll("input").forEach(el => {
+    el.addEventListener("change", () => {
+      const v = el.value === "" ? null : parseFloat(el.value);
+      layers[+el.dataset.i][el.dataset.k] = v;
+    });
+  });
 }
 
 /* --------------------------------------- p-y overrides + method UI (T3) ---- */
@@ -133,7 +203,7 @@ function renderPyOverrides() {
 
 /* ------------------------------------------------------------- payload ---- */
 function collectPayload() {
-  return {
+  const p = {
     project: { name: txt("proj-name"), job_number: txt("proj-job") },
     geometry: { dia: num("geo-dia"), length: num("geo-length"), cut_off: num("geo-cutoff"),
                 ground: num("geo-ground"), gwt: num("geo-gwt"), cover: num("geo-cover"),
@@ -162,6 +232,31 @@ function collectPayload() {
                 py_cyclic: $("set-py-cyclic").checked },
     layers: layers.map(l => ({ ...l })),
   };
+  /* Phase 3 (3-e): group block ONLY when enabled - disabled payloads stay
+     minimal (enabled: false) so the engine path is the pristine single pile. */
+  if ($("group-enabled").checked) {
+    const layout = $("group-layout").value;
+    const g = {
+      enabled: true,
+      layout,
+      cap_bx_m: num("group-cap-bx"), cap_by_m: num("group-cap-by"),
+      ex_m: num("group-ex"), ey_m: num("group-ey"),
+      settlement: { spread: $("group-spread").value },
+      lateral: { max_iter: Math.max(10, num("group-max-iter") || 100) },
+    };
+    if (layout === "grid") {
+      g.nx = Math.max(1, num("group-nx") || 1);
+      g.ny = Math.max(1, num("group-ny") || 1);
+      g.sx_m = num("group-sx");
+      g.sy_m = num("group-sy");
+    } else {
+      g.points = groupPoints.map(pt => [pt[0], pt[1]]);
+    }
+    p.group = g;
+  } else {
+    p.group = { enabled: false };
+  }
+  return p;
 }
 
 function applyPayload(p) {
@@ -201,6 +296,23 @@ function applyPayload(p) {
   layers = (p.layers || []).map(l => ({ ...l }));
   renderLayers();
   updatePyUI();
+  /* Phase 3 (3-e): restore the group block + per-layer clay parameters. */
+  const gr = p.group || {};
+  $("group-enabled").checked = !!gr.enabled;
+  if (gr.layout) $("group-layout").value = gr.layout;
+  if (gr.nx != null) $("group-nx").value = gr.nx;
+  if (gr.ny != null) $("group-ny").value = gr.ny;
+  if (gr.sx_m != null) $("group-sx").value = gr.sx_m;
+  if (gr.sy_m != null) $("group-sy").value = gr.sy_m;
+  if (gr.cap_bx_m != null) $("group-cap-bx").value = gr.cap_bx_m;
+  if (gr.cap_by_m != null) $("group-cap-by").value = gr.cap_by_m;
+  if (gr.ex_m != null) $("group-ex").value = gr.ex_m;
+  if (gr.ey_m != null) $("group-ey").value = gr.ey_m;
+  if (gr.settlement?.spread) $("group-spread").value = gr.settlement.spread;
+  if (gr.lateral?.max_iter != null) $("group-max-iter").value = gr.lateral.max_iter;
+  if (Array.isArray(gr.points) && gr.points.length) groupPoints = gr.points.map(pt => [pt[0], pt[1]]);
+  $("group-results").hidden = true;
+  updateGroupUI();
 }
 
 /* ------------------------------------------------- sample / import / export ---- */
@@ -218,10 +330,11 @@ const SAMPLE = {
               d_agg_mm: 20,
               crack_limit_mm: 0.30,
               quc_unit: "MPa", quc_toe: 1.59, rock_method: "min_all" },
+  group: { enabled: false },
   layers: [
-    { name: "Sandy Fill", type: "sand", top: 0, bottom: 2, gamma: 17, strength: 28, coef: 50, es: 15000, alpha_rock: null, rqd: null, compressible: false, beta_dnd: null, k_py: null, eps50: null, J: null, clay_model: "auto" },
-    { name: "Firm Clay", type: "clay", top: 2, bottom: 5.2, gamma: 18, strength: 60, coef: 0.65, es: 18000, alpha_rock: null, rqd: null, compressible: false, beta_dnd: null, k_py: null, eps50: null, J: null, clay_model: "auto" },
-    { name: "Weak Rock (Socket)", type: "rock", top: 5.2, bottom: 12, gamma: 24, strength: 1.5, coef: 30, es: 200000, alpha_rock: 0.4, rqd: 0.9, compressible: false, beta_dnd: null, k_py: null, eps50: null, J: null, clay_model: "auto" },
+    { name: "Sandy Fill", type: "sand", top: 0, bottom: 2, gamma: 17, strength: 28, coef: 50, es: 15000, alpha_rock: null, rqd: null, compressible: false, beta_dnd: null, k_py: null, eps50: null, J: null, clay_model: "auto", mv: null, Cc: null, e0: null },
+    { name: "Firm Clay", type: "clay", top: 2, bottom: 5.2, gamma: 18, strength: 60, coef: 0.65, es: 18000, alpha_rock: null, rqd: null, compressible: false, beta_dnd: null, k_py: null, eps50: null, J: null, clay_model: "auto", mv: null, Cc: null, e0: null },
+    { name: "Weak Rock (Socket)", type: "rock", top: 5.2, bottom: 12, gamma: 24, strength: 1.5, coef: 30, es: 200000, alpha_rock: 0.4, rqd: 0.9, compressible: false, beta_dnd: null, k_py: null, eps50: null, J: null, clay_model: "auto", mv: null, Cc: null, e0: null },
   ],
 };
 
@@ -255,7 +368,9 @@ function exportProject() {
       alpha_rock: l.alpha_rock, RQD: l.rqd,
       compressible: !!l.compressible, beta_dnd: l.beta_dnd ?? null,
       k_py: l.k_py ?? null, eps50: l.eps50 ?? null, J: l.J ?? null,
-      clay_model: l.clay_model || "auto" })),
+      clay_model: l.clay_model || "auto",
+      mv: l.mv ?? null, Cc: l.Cc ?? null, e0: l.e0 ?? null })),
+    group: p.group || { enabled: false },
   };
   const blob = new Blob([JSON.stringify(doc, null, 2)], { type: "application/json" });
   const a = document.createElement("a");
@@ -297,7 +412,9 @@ function importProject(file) {
           alpha_rock: l.alpha_rock ?? null, rqd: l.RQD ?? null,
           compressible: !!l.compressible, beta_dnd: l.beta_dnd ?? null,
           k_py: l.k_py ?? null, eps50: l.eps50 ?? null, J: l.J ?? null,
-          clay_model: l.clay_model || "auto" })),
+          clay_model: l.clay_model || "auto",
+          mv: l.mv ?? null, Cc: l.Cc ?? null, e0: l.e0 ?? null })),
+        group: d.group || { enabled: false },
       });
       setStatusNote("Project imported: " + (d.project?.name || file.name));
     } catch (err) {
@@ -418,9 +535,143 @@ function renderResults(d) {
   $("toe-note").textContent = g.toe_note;
 
   renderStructural(d);
+  renderGroupResults(d);
   drawCharts(d);
   drawProfile();
   drawSection();
+}
+
+/* ------------------------------------------ group results card (3-e) ---- */
+function warnBanners(warnings) {
+  return (warnings || []).map(w =>
+    `<div class="banner fail" style="margin-top:8px;">⚠ ${w}</div>`).join("");
+}
+
+function renderGroupResults(d) {
+  const card = $("group-results");
+  const grp = d.group;
+  if (!grp || grp.enabled !== true) { card.hidden = true; return; }
+  card.hidden = false;
+
+  const cap = grp.capacity || {};
+  const set = grp.settlement || {};
+  const lat = grp.lateral || {};
+  const P_group = grp.P_group_kN ?? 0;
+  const Q_group = cap.Q_group_kN ?? null;
+  const fosGroup = (Q_group != null && P_group > 0) ? Q_group / P_group : null;
+  const fosReq = d.geotech.FoS_required ?? null;
+  const gov = cap.governing ?? "—";
+  const GOV_EN = { single_sum: "Σ single-pile capacities", cl_sand: "Converse–Labarre (sand)",
+                   block: "block failure" };
+
+  // banner: distribution + equilibrium identity
+  const eq = grp.equilibrium || {};
+  const bannerCls = eq.moment_ok === false ? "fail" : "pass";
+  $("group-banner").innerHTML = `
+    <div class="banner ${bannerCls}">
+      ${eq.moment_ok === false ? "⚠ EQUILIBRIUM CHECK FAILED" : "✓ Group analysis complete"} ·
+      ${grp.n_piles} piles · ${grp.layout} layout · distribution mode: ${grp.distribution_mode}
+      <span class="sub">Σ P_i = ${fmt(eq.sum_P_kN ?? 0, 1)} kN = P · Σ P_i·x_i = ${fmt(eq.sum_Px_kNm ?? 0, 1)} kN·m = P·e_x ·
+      Σ P_i·y_i = ${fmt(eq.sum_Py_kNm ?? 0, 1)} kN·m = P·e_y ·
+      critical pile #${(grp.i_max ?? 0) + 1} (P_max = ${fmt(grp.P_max_kN ?? 0, 1)} kN) ·
+      T_crit envelope = ${fmt(grp.T_crit_kN ?? 0, 1)} kN</span>
+    </div>` + warnBanners(grp.warnings);
+
+  // KPI row
+  const eta = cap.eta || {};
+  const kpi = (label, value, sub, good) =>
+    `<div class="kpi ${good === true ? "good" : good === false ? "bad" : ""}">
+       <span class="kpi-label">${label}</span><span class="kpi-value">${value}</span>
+       <span class="kpi-sub">${sub}</span></div>`;
+  $("group-kpis").innerHTML =
+    kpi("Group capacity (Q_group)", Q_group == null ? "—" : fmtForce(Q_group, 0),
+        `governing: ${GOV_EN[gov] ?? gov}`, true) +
+    kpi("Applied service load (P_group)", fmtForce(P_group, 0), "vertical + eccentricities", null) +
+    kpi("Group FoS (Q_group / P_group)", fosGroup == null ? "—" : fosGroup.toFixed(3),
+        fosReq != null ? `required ≥ ${fosReq.toFixed(2)} (vs ultimate group capacity)` : "",
+        fosGroup != null && fosReq != null ? fosGroup >= fosReq : null) +
+    kpi("Efficiency η", (eta.value ?? 1).toFixed(3),
+        `basis: ${eta.basis ?? "—"} · scope: ${eta.scope ?? "n/a"}`, null) +
+    kpi("Block failure (Q_blk)", cap.block ? fmtForce(cap.block.Qs_block_kN + cap.block.Qb_block_kN, 0) : "—",
+        cap.block ? `perimeter ${fmt(cap.block.O_B_m, 2)} m × base ${fmt(cap.block.A_B_m2, 2)} m², N_c = ${cap.block.N_c ?? "—"}` : "", null) +
+    kpi("Group settlement (S_group)", set.S_group_mm != null ? fmt(set.S_group_mm, 2) + " mm" : "—",
+        set.z_raft_m != null ? `equivalent raft @ z = ${fmt(set.z_raft_m, 2)} m · ${set.spread ?? ""}` : "", null) +
+    kpi("Lateral y₀ (envelope)", lat.y0_env_mm != null ? fmt(lat.y0_env_mm, 2) + " mm" : "—",
+        lat.governing_pm != null ? `governing pm = ${lat.governing_pm}` : "net H/n per pile", null) +
+    kpi("Lateral M_max (envelope)", lat.Mmax_env_kNm != null ? fmt(lat.Mmax_env_kNm, 1) + " kN·m" : "—",
+        lat.mode === "unreduced" ? "unreduced mode (pm = p–y only)" : "p_m-scaled p–y ULS", null) +
+    kpi("p–y convergence", lat.converged === undefined ? "—" : (lat.converged ? "converged" : "NOT converged"),
+        lat.converged === false ? "results indicative only" : "SLS + ULS class solves",
+        lat.converged === undefined ? null : !!lat.converged);
+
+  // per-pile table
+  const rows = (grp.piles || []).map(p => {
+    const flag = p.flag === "max" ? "MAX P" :
+                 p.flag === "tension" ? "UPLIFT" :
+                 p.flag === "max+tension" ? "MAX P + UPLIFT" : "";
+    return `<tr><td class="num">${(p.i ?? 0) + 1}</td><td class="num">${fmt(p.x_m, 2)}</td>
+      <td class="num">${fmt(p.y_m, 2)}</td><td class="num">${fmt(p.P_i_kN, 1)}</td>
+      <td class="num">${fmt(p.V_i_kN ?? 0, 1)}</td>
+      <td>${p.row_class ?? "—"}</td><td class="num">${p.pm_lateral != null ? p.pm_lateral.toFixed(2) : "—"}</td>
+      <td>${flag ? `<b>${flag}</b>` : ""}</td></tr>`;
+  }).join("");
+  $("group-pile-table").innerHTML = `
+    <table class="data-table">
+      <thead><tr><th>#</th><th>x (m)</th><th>y (m)</th><th>P_i (kN)</th><th>V_i = H/n (kN)</th>
+      <th>Row class (lateral)</th><th>p_m</th><th>Flag</th></tr></thead>
+      <tbody>${rows}</tbody></table>
+    <p class="hint">P_i from the rigid cap (P/n + eccentricity terms); V_i = H/n equal share (3-a MVP);
+    row class / p_m from the AASHTO lateral multipliers (3-d, primary +x direction — the reversed
+    assignment is enveloped in the class solves).</p>`;
+
+  $("group-eta-note").innerHTML =
+    (eta.note ? `<p>${eta.note}</p>` : "") +
+    (cap.block && cap.block.base_layer ? `<p>Block base: ${cap.block.base_type} layer
+      '${cap.block.base_layer}' — q_b,base = ${fmt(cap.block.q_b_base_kPa ?? 0, 1)} kPa on the block area;
+      perimeter shearing uses the same per-layer f_s as the single-pile engine.</p>` : "");
+
+  // settlement table
+  if (set.S_group_mm !== undefined) {
+    const stp = set.stop || {};
+    const skip = (set.clay_layers_skipped || []);
+    $("group-settle-table").innerHTML = `
+      <table class="data-table">
+        <thead><tr><th colspan="2">Equivalent-raft settlement (3-c) — on the SERVICE P_group</th></tr></thead>
+        <tbody>
+          <tr><td>Raft depth z_raft</td><td class="num">${fmt(set.z_raft_m, 2)} m (${set.z_raft_basis ?? ""})</td></tr>
+          <tr><td>Raft size B_raft × L_raft</td><td class="num">${fmt(set.B_raft_m, 2)} × ${fmt(set.L_raft_m, 2)} m (A = ${fmt(set.A_raft_m2, 2)} m²)</td></tr>
+          <tr><td>Δσ at raft level</td><td class="num">${fmt(set.dsigma_raft_kPa, 2)} kPa</td></tr>
+          <tr><td>Spread rule</td><td>${set.spread ?? "—"}</td></tr>
+          <tr><td>Slices integrated</td><td class="num">${set.n_slices ?? 0} (dz ≤ ${fmt(set.dz_max_m, 1)} m)</td></tr>
+          <tr><td>Stop criterion</td><td>${stp.reason ?? "—"} @ z = ${fmt(stp.z_stop_m, 2)} m — ${stp.note ?? ""}</td></tr>
+          <tr><td><b>S_group</b></td><td class="num"><b>${fmt(set.S_group_mm, 2)} mm</b>${skip.length ? ` <b>(UNDERESTIMATE: clay skipped — ${skip.join(", ")})</b>` : ""}</td></tr>
+        </tbody></table>` + warnBanners(set.warnings);
+  }
+
+  // lateral classes table
+  if (lat.classes) {
+    const clsRows = lat.classes.map(c => `
+      <tr><td class="num">${c.pm.toFixed(2)}</td><td>${(c.classes || []).join(", ")}</td>
+      <td class="num">${c.y0_mm == null ? "—" : fmt(c.y0_mm, 2)}</td>
+      <td class="num">${c.Mmax_kNm == null ? "—" : fmt(c.Mmax_kNm, 1)}</td>
+      <td>${c.solved ? badge(!!c.converged) : "—"}</td>
+      <td>${(c.piles || []).map(i => i + 1).join(", ")}</td></tr>`).join("");
+    $("group-lateral-table").innerHTML = `
+      <table class="data-table">
+        <thead><tr><th>p_m</th><th>Row class(es)</th><th>y₀ (mm)</th><th>M_max (kN·m)</th>
+        <th>Converged</th><th>Pile #</th></tr></thead>
+        <tbody>${clsRows}</tbody></table>
+      <p class="hint">p_group = p_m · p_single on the FULL p–y curve (sand/clay); rock nodes never reduced.
+      ${lat.reversal?.note ?? ""}${lat.mode === "unreduced" ? " Current lateral method is NOT reduced by p_m — the values shown are the critical-pile unreduced envelope (pm applies to py_nonlinear only)." : ""}</p>`
+      + warnBanners(lat.warnings);
+  }
+
+  $("group-notes").innerHTML = (grp.notes || []).map(n => `<p>${n}</p>`).join("") +
+    (grp.cone_overlap?.note ? `<p>${grp.cone_overlap.note}</p>` : "") +
+    (grp.cone_overlap_advisory?.note ? `<p>${grp.cone_overlap_advisory.note}</p>` : "") +
+    `<p>Assumptions carried in the report: H_i = H/n NET share inside the lateral group pass (the accidental
+     e = 75 mm and 3%·P lateral checks stay in the 3-a critical-pile run); C_c/e_0 path assumes a
+     normally-consolidated clay; pile-cap structural design is deferred (cap-3b).</p>`;
 }
 
 function renderStructural(d) {
@@ -854,6 +1105,10 @@ function setStatusNote(msg) {
 /* ---------------------------------------------------------------- init ---- */
 $("btn-add-layer").addEventListener("click", () => { layers.push(blankLayer()); renderLayers(); });
 $("set-lateral-method").addEventListener("change", updatePyUI);
+/* Phase 3 (3-e): pile group card wiring. */
+$("group-enabled").addEventListener("change", updateGroupUI);
+$("group-layout").addEventListener("change", updateGroupUI);
+$("btn-add-point").addEventListener("click", () => { groupPoints.push([0, 0]); renderGroupPoints(); });
 $("btn-sample").addEventListener("click", () => applyPayload(SAMPLE));
 $("btn-export").addEventListener("click", exportProject);
 $("btn-import").addEventListener("click", () => $("file-import").click());

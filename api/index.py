@@ -51,6 +51,9 @@ from structural import (
 from reese_matlock import moment_and_distribution, head_moment_coef
 import py_bridge
 import pile_group
+import pile_group_capacity
+import pile_group_settlement
+import pile_group_lateral
 
 ENGINE_VERSION = "v2.7"
 WEB_VERSION = "v3.3.0"
@@ -342,6 +345,10 @@ def _compute_all(payload: dict) -> dict:
     # group key - or with enabled=false - take exactly the v3.3.0 path
     # (byte-identical responses, golden SHA parity gates).
     group_info = None
+    payload_root = payload          # ORIGINAL payload (the redirect below
+    # replaces `payload` with a copy whose group is stripped to
+    # {"enabled": False} - post-run group modules that need raw group
+    # keys (3-c settlement options) must receive payload_root).
     if pile_group.is_enabled(payload.get("group")):
         group_info = pile_group.analyze_group(payload["group"], payload)
         payload = pile_group.critical_payload(payload, group_info)
@@ -632,6 +639,40 @@ def _compute_all(payload: dict) -> dict:
         try:
             pile_group.attach_cone_overlap(group_info, geo.get("uplift_detail"))
         except Exception:  # auxiliary warning - never block the run
+            pass
+        # Peer review item 3: PREVENTIVE cone-overlap advisory when the
+        # uplift upgrades are OFF (no cone exists in the run).  Post-run,
+        # engine pile geometry + built layers - no payload re-parsing.
+        try:
+            pile_group.attach_preventive_advisory(group_info, payload,
+                                                  layers, pile)
+        except Exception:  # auxiliary warning - never block the run
+            pass
+        # Phase 3 / T2 (3-b): group capacity (Q_group) - additive block.
+        try:
+            pile_group_capacity.attach_capacity(payload, group_info, geo,
+                                                layers, pile)
+        except Exception:  # auxiliary analysis - never block the run
+            pass
+        # Phase 3 / T3 (3-c): group settlement (equivalent raft on the
+        # SERVICE P_group) - additive block.  Receives the ORIGINAL
+        # payload (payload_root): the redirected copy strips payload.group
+        # so the group.settlement options would be lost.
+        try:
+            pile_group_settlement.attach_settlement(payload_root,
+                                                    group_info,
+                                                    layers, pile)
+        except Exception:  # auxiliary analysis - never block the run
+            pass
+        # Phase 3 / T4 (3-d): lateral group (AASHTO p-multipliers) -
+        # additive block.  payload_root again (group.lateral options),
+        # plus the engine options and the critical-pile lateral dict for
+        # the unreduced modes.
+        try:
+            pile_group_lateral.attach_lateral(payload_root, group_info,
+                                              layers, pile, options,
+                                              lateral)
+        except Exception:  # auxiliary analysis - never block the run
             pass
         ctx["group"] = group_info
     return ctx
